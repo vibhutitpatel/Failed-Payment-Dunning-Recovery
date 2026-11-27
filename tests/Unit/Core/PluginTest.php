@@ -34,7 +34,7 @@ class PluginTest extends TestCase {
 	 *
 	 * @var string[]
 	 */
-	private const REGISTRABLE = array( 'requirements.notice', 'migrator', 'site.initializer', 'retention', 'settings' );
+	private const REGISTRABLE = array( 'requirements.notice', 'migrator', 'site.initializer', 'retention', 'settings', 'admin.menu' );
 
 	/**
 	 * Previous wpdb global.
@@ -53,6 +53,7 @@ class PluginTest extends TestCase {
 		Functions\when( 'get_option' )->justReturn( false );
 		Functions\when( 'wp_parse_url' )->alias( 'parse_url' );
 		Functions\when( 'apply_filters' )->returnArg( 2 );
+		Functions\when( 'is_admin' )->justReturn( false );
 	}
 
 	/**
@@ -227,6 +228,33 @@ class PluginTest extends TestCase {
 		$plugin->boot( $requirements );
 
 		$this->assertSame( 1, $booted_fired );
+	}
+
+	/**
+	 * In the admin, boot registers the menu and asset hooks on the shared menu service.
+	 */
+	public function test_boot_registers_admin_menu_in_admin() {
+		Functions\when( 'is_admin' )->justReturn( true );
+		$plugin = new Plugin();
+
+		$plugin->boot( new Requirements( new FakeEnvironment() ) );
+
+		$menu = $plugin->container()->get( 'admin.menu' );
+		$this->assertInstanceOf( \SmartPaymentRecovery\Admin\Menu::class, $menu );
+		$this->assertNotFalse( has_action( 'admin_menu', array( $menu, 'add_menu' ) ) );
+		$this->assertNotFalse( has_action( 'admin_enqueue_scripts', array( $menu, 'enqueue_assets' ) ) );
+	}
+
+	/**
+	 * Outside the admin, the menu service adds no hooks.
+	 */
+	public function test_boot_adds_no_menu_hooks_outside_admin() {
+		$plugin = new Plugin();
+
+		$plugin->boot( new Requirements( new FakeEnvironment() ) );
+
+		$menu = $plugin->container()->get( 'admin.menu' );
+		$this->assertFalse( has_action( 'admin_menu', array( $menu, 'add_menu' ) ) );
 	}
 
 	/**

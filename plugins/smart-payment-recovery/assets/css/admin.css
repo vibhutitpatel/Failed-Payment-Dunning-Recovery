@@ -1,0 +1,96 @@
+/* Smart Payment Recovery admin screen. Scoped to .wcspr-admin. */
+
+.wcspr-admin .wcspr-tab-content {
+	margin-top: 16px;
+}
+
+.wcspr-admin .wcspr-empty-state {
+	max-width: 640px;
+	padding: 24px 32px;
+	text-align: center;
+	border-left: 4px solid #2271b1;
+}
+
+.wcspr-admin .wcspr-empty-state h2 {
+	margin-top: 0;
+}
+
+.wcspr-admin .wcspr-empty-state p {
+	margin-bottom: 0;
+	color: #50575e;
+}
+
+.wcspr-admin .notice.inline {
+	max-width: 640px;
+	margin: 0 0 16px;
+}
+
+.wcspr-admin .wcspr-badge {
+	display: inline-block;
+	padding: 2px 8px;
+	border-radius: 3px;
+	background: #dcdcde;
+	color: #1d2327;
+	font-size: 12px;
+	line-height: 1.5;
+	text-transform: uppercase;
+}
+
+.wcspr-admin .wcspr-badge--debug {
+	background: #f0f0f1;
+	color: #50575e;
+}
+
+.wcspr-admin .wcspr-badge--info {
+	background: #dbe9f5;
+	color: #0a4b78;
+}
+
+.wcspr-admin .wcspr-badge--warning {
+	background: #fcf0c2;
+	color: #614a00;
+}
+
+.wcspr-admin .wcspr-badge--error {
+	background: #f7d4d6;
+	color: #8a2424;
+}
+
+.wcspr-admin .wcspr-badge--critical {
+	background: #8a2424;
+	color: #fff;
+}
+
+.wcspr-admin .wp-list-table .column-time {
+	width: 170px;
+}
+
+.wcspr-admin .wp-list-table .column-level {
+	width: 90px;
+}
+
+.wcspr-admin .wp-list-table .column-event_id {
+	width: 70px;
+}
+
+.wcspr-admin .wp-list-table td.column-message {
+	overflow-wrap: anywhere;
+}
+
+@media screen and (max-width: 782px) {
+	.wcspr-admin .nav-tab-wrapper {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+
+	.wcspr-admin .wcspr-empty-state {
+		padding: 16px;
+	}
+
+	.wcspr-admin .wp-list-table .column-time,
+	.wcspr-admin .wp-list-table .column-level,
+	.wcspr-admin .wp-list-table .column-event_id {
+		width: auto;
+	}
+}

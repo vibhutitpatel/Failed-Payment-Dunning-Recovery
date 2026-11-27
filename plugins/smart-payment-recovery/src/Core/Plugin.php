@@ -7,6 +7,8 @@
 
 namespace SmartPaymentRecovery\Core;
 
+use SmartPaymentRecovery\Admin\LogsListTable;
+use SmartPaymentRecovery\Admin\Menu;
 use SmartPaymentRecovery\Admin\RequirementsNotice;
 use SmartPaymentRecovery\Admin\Settings;
 use SmartPaymentRecovery\Database\LogRepository;
@@ -16,6 +18,7 @@ use SmartPaymentRecovery\Logging\FallbackLogger;
 use SmartPaymentRecovery\Logging\Logger;
 use SmartPaymentRecovery\Logging\LoggerInterface;
 use SmartPaymentRecovery\Logging\RetentionCleanup;
+use SmartPaymentRecovery\Security\Guard;
 use SmartPaymentRecovery\Security\Redactor;
 
 /**
@@ -184,6 +187,29 @@ final class Plugin {
 				}
 
 				return new Migrator( $wpdb, $logger );
+			},
+			'admin.menu'          => static function ( Container $container ) use ( $requirements ) {
+				$repository = $container->get( 'log.repository' );
+				$logger     = $container->get( 'logger' );
+
+				if ( ! $repository instanceof LogRepository || ! $logger instanceof LoggerInterface ) {
+					throw new \LogicException( 'The log repository and logger services are required by the admin menu.' );
+				}
+
+				return new Menu(
+					new Guard( $logger ),
+					$requirements,
+					static function () use ( $repository ) {
+						if ( ! class_exists( 'WP_List_Table', false ) ) {
+							require_once ABSPATH . 'wp-admin/includes/class-wp-list-table.php';
+						}
+
+						$table = new LogsListTable( $repository );
+						$table->prepare_items();
+
+						return $table;
+					}
+				);
 			},
 			'site.initializer'    => static function () {
 				return new SiteInitializer( array( Activator::class, 'activate_site' ) );
