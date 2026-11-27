@@ -14,7 +14,7 @@ use SmartPaymentRecovery\Tests\Unit\TestCase;
 /**
  * Tests for the class.
  *
- * @covers 
+ * @covers \SmartPaymentRecovery\Security\Redactor
  */
 final class RedactorTest extends TestCase {
 

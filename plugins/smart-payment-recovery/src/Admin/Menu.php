@@ -10,6 +10,7 @@ namespace SmartPaymentRecovery\Admin;
 use SmartPaymentRecovery\Core\Capabilities;
 use SmartPaymentRecovery\Core\Registrable;
 use SmartPaymentRecovery\Core\Requirements;
+use SmartPaymentRecovery\Logging\LoggerInterface;
 use SmartPaymentRecovery\Security\Guard;
 
 /**
@@ -44,6 +45,13 @@ final class Menu implements Registrable {
 	private $table_factory;
 
 	/**
+	 * Fallback logger for failures the database logger cannot record (the logs tab failing to load).
+	 *
+	 * @var LoggerInterface
+	 */
+	private $fallback;
+
+	/**
 	 * Hook suffix returned by add_submenu_page(), or an empty string.
 	 *
 	 * @var string
@@ -53,14 +61,16 @@ final class Menu implements Registrable {
 	/**
 	 * Constructor.
 	 *
-	 * @param Guard        $guard         Capability guard.
-	 * @param Requirements $requirements  Requirements gate.
-	 * @param callable     $table_factory Returns the prepared logs list table object.
+	 * @param Guard           $guard         Capability guard.
+	 * @param Requirements    $requirements  Requirements gate.
+	 * @param callable        $table_factory Returns the logs list table object; the logs template loads its rows.
+	 * @param LoggerInterface $fallback      Fallback logger.
 	 */
-	public function __construct( Guard $guard, Requirements $requirements, callable $table_factory ) {
+	public function __construct( Guard $guard, Requirements $requirements, callable $table_factory, LoggerInterface $fallback ) {
 		$this->guard         = $guard;
 		$this->requirements  = $requirements;
 		$this->table_factory = $table_factory;
+		$this->fallback      = $fallback;
 	}
 
 	/**
@@ -138,6 +148,7 @@ final class Menu implements Registrable {
 			'template' => $tab['template'],
 			'notices'  => 'dashboard' === $slug ? $this->requirements->soft_failures() : array(),
 			'table'    => 'logs' === $slug ? ( $this->table_factory )() : null,
+			'logger'   => $this->fallback,
 		);
 
 		$this->include_template( WCSPR_PATH . 'templates/admin/page.php', $args );

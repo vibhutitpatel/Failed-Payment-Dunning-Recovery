@@ -244,4 +244,21 @@ class TabsTest extends TestCase {
 
 		$this->assertSame( array( 'dashboard', 'settings', 'logs' ), array_keys( Tabs::all() ) );
 	}
+
+	/**
+	 * A template path containing a NUL byte is dropped before realpath() sees it.
+	 */
+	public function test_template_with_nul_byte_is_dropped() {
+		$this->filter_adds(
+			array(
+				'extra' => array(
+					'label'    => 'Extra',
+					'cap'      => 'wcspr_view_recovery',
+					'template' => $this->inside_template() . "\0.txt",
+				),
+			)
+		);
+
+		$this->assertArrayNotHasKey( 'extra', Tabs::all() );
+	}
 }

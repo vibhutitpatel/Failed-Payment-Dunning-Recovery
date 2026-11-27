@@ -75,6 +75,8 @@ class LogRepository {
 	 * @param int                  $page     Page number, from 1.
 	 * @param int                  $per_page Rows per page, clamped to 1-100.
 	 * @return array{items: array<int, array<string, mixed>>, total: int}
+	 *
+	 * @throws \RuntimeException When a query fails.
 	 */
 	public function paginate( array $filters, int $page, int $per_page ): array {
 		$table    = Schema::table( 'log', $this->wpdb->prefix );
@@ -101,9 +103,10 @@ class LogRepository {
 		$clause = implode( ' AND ', $where );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table from Schema::table(); $clause is built only from fixed fragments with placeholders.
-		$total = (int) $this->wpdb->get_var(
+		$total = $this->wpdb->get_var(
 			$this->wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE {$clause}", $args )
 		);
+		$this->throw_on_query_error( $table );
 
 		$rows = $this->wpdb->get_results(
 			$this->wpdb->prepare(
@@ -113,11 +116,30 @@ class LogRepository {
 			'ARRAY_A'
 		);
 		// phpcs:enable
+		$this->throw_on_query_error( $table );
 
 		return array(
 			'items' => is_array( $rows ) ? $rows : array(),
-			'total' => $total,
+			'total' => (int) $total,
 		);
+	}
+
+	/**
+	 * Throw when the last query failed, so a failure never looks like an empty log.
+	 *
+	 * The wpdb::flush() method resets last_error before every query. On failure get_var() returns null and
+	 * get_results( ARRAY_A ) returns an empty array, so last_error is the reliable signal.
+	 * The message names the table only: the query and the database error text can quote user input.
+	 *
+	 * @param string $table Table name.
+	 * @return void
+	 *
+	 * @throws \RuntimeException When the last query reported an error.
+	 */
+	private function throw_on_query_error( string $table ): void {
+		if ( '' !== $this->last_error() ) {
+			throw new \RuntimeException( sprintf( 'Log query failed on table %s.', $table ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Not output; the template shows a fixed translated message.
+		}
 	}
 
 	/**

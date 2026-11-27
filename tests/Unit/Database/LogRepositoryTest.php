@@ -27,8 +27,9 @@ class LogRepositoryTest extends TestCase {
 	 */
 	protected function set_up() {
 		parent::set_up();
-		$this->db         = \Mockery::mock( 'wpdb' );
-		$this->db->prefix = 'wp_';
+		$this->db             = \Mockery::mock( 'wpdb' );
+		$this->db->prefix     = 'wp_';
+		$this->db->last_error = '';
 	}
 
 	/**
@@ -158,5 +159,63 @@ class LogRepositoryTest extends TestCase {
 		$this->db->shouldReceive( 'query' )->andReturn( false );
 		$this->expectException( \RuntimeException::class );
 		( new LogRepository( $this->db ) )->delete_older_than( '2026-01-01 00:00:00', 10 );
+	}
+
+	/**
+	 * A failed COUNT query (get_var() null, last_error set) throws instead of looking like an empty log.
+	 */
+	public function test_paginate_throws_when_count_query_fails() {
+		$this->db->shouldReceive( 'prepare' )->andReturn( 'Q' );
+		$this->db->shouldReceive( 'esc_like' )->andReturnArg( 0 );
+		$this->db->shouldReceive( 'get_var' )->once()->andReturnUsing(
+			function () {
+				$this->db->last_error = "Table 'wp_wcspr_log' doesn't exist near 'secret-value'";
+				return null;
+			}
+		);
+		$this->db->shouldReceive( 'get_results' )->never();
+
+		try {
+			( new LogRepository( $this->db ) )->paginate( array( 'search' => 'secret-value' ), 1, 10 );
+			$this->fail( 'paginate() should have thrown.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertSame( 'Log query failed on table wp_wcspr_log.', $e->getMessage() );
+		}
+	}
+
+	/**
+	 * A failed rows query throws too. On error wpdb::get_results( ARRAY_A ) returns an empty array, not null,
+	 * so the check is on last_error, which wpdb::flush() resets before every query.
+	 */
+	public function test_paginate_throws_when_rows_query_fails() {
+		$this->db->shouldReceive( 'prepare' )->andReturn( 'Q' );
+		$this->db->shouldReceive( 'get_var' )->once()->andReturn( '3' );
+		$this->db->shouldReceive( 'get_results' )->once()->andReturnUsing(
+			function () {
+				$this->db->last_error = 'Lost connection';
+				return array();
+			}
+		);
+
+		$this->expectException( \RuntimeException::class );
+		$this->expectExceptionMessage( 'Log query failed on table wp_wcspr_log.' );
+		( new LogRepository( $this->db ) )->paginate( array(), 1, 10 );
+	}
+
+	/**
+	 * A genuinely empty log is still an empty result.
+	 */
+	public function test_paginate_empty_log_without_error_is_empty() {
+		$this->db->shouldReceive( 'prepare' )->andReturn( 'Q' );
+		$this->db->shouldReceive( 'get_var' )->once()->andReturn( '0' );
+		$this->db->shouldReceive( 'get_results' )->once()->andReturn( array() );
+
+		$this->assertSame(
+			array(
+				'items' => array(),
+				'total' => 0,
+			),
+			( new LogRepository( $this->db ) )->paginate( array(), 1, 10 )
+		);
 	}
 }

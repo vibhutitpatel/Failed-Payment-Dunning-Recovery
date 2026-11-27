@@ -15,12 +15,11 @@
  * @package SmartPaymentRecovery
  */
 
-// Guard against loading the plugin twice.
-
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+// Guard against loading the plugin twice.
 if ( defined( 'WCSPR_VERSION' ) ) {
 	return;
 }
@@ -33,6 +32,7 @@ define( 'WCSPR_URL', plugin_dir_url( __FILE__ ) );
 require_once WCSPR_PATH . 'autoload.php';
 
 // Minimum versions live on the class so the requirements gate is testable without WordPress.
+// Public constants for Pro and add-ons; nothing in this plugin reads them (spec-mandated).
 define( 'WCSPR_MIN_PHP', \SmartPaymentRecovery\Core\Requirements::MIN_PHP );
 define( 'WCSPR_MIN_WP', \SmartPaymentRecovery\Core\Requirements::MIN_WP );
 

@@ -6,7 +6,7 @@
  *
  * @package SmartPaymentRecovery
  *
- * @var array{tab: string, nav: array<int, array{label: string, url: string, active: bool}>, template: string, notices: string[], table: ?object} $args
+ * @var array{tab: string, nav: array<int, array{label: string, url: string, active: bool}>, template: string, notices: string[], table: ?object, logger: \SmartPaymentRecovery\Logging\LoggerInterface} $args
  */
 
 defined( 'ABSPATH' ) || exit;

@@ -197,9 +197,10 @@ final class Plugin {
 			'admin.menu'          => static function ( Container $container ) use ( $requirements ) {
 				$repository = $container->get( 'log.repository' );
 				$logger     = $container->get( 'logger' );
+				$fallback   = $container->get( 'logger.fallback' );
 
-				if ( ! $repository instanceof LogRepository || ! $logger instanceof LoggerInterface ) {
-					throw new \LogicException( 'The log repository and logger services are required by the admin menu.' );
+				if ( ! $repository instanceof LogRepository || ! $logger instanceof LoggerInterface || ! $fallback instanceof LoggerInterface ) {
+					throw new \LogicException( 'The log repository, logger and fallback logger services are required by the admin menu.' );
 				}
 
 				return new Menu(
@@ -210,11 +211,10 @@ final class Plugin {
 							require_once ABSPATH . 'wp-admin/includes/class-wp-list-table.php';
 						}
 
-						$table = new LogsListTable( $repository );
-						$table->prepare_items();
-
-						return $table;
-					}
+						// The logs template calls prepare_items(), so it can show an error when the rows cannot be loaded.
+						return new LogsListTable( $repository );
+					},
+					$fallback
 				);
 			},
 			'site.initializer'    => static function () {

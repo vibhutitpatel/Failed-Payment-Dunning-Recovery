@@ -30,11 +30,19 @@ class MenuTest extends TestCase {
 	private $logger;
 
 	/**
+	 * Recording fallback logger handed to the logs template.
+	 *
+	 * @var RecordingLogger
+	 */
+	private $fallback;
+
+	/**
 	 * Stub the helpers the page uses.
 	 */
 	protected function set_up() {
 		parent::set_up();
-		$this->logger = new RecordingLogger();
+		$this->logger   = new RecordingLogger();
+		$this->fallback = new RecordingLogger();
 
 		Functions\when( 'wp_unslash' )->alias(
 			static function ( $value ) {
@@ -82,7 +90,8 @@ class MenuTest extends TestCase {
 			new Requirements( new FakeEnvironment( $env ) ),
 			$table_factory ? $table_factory : static function () {
 				throw new \LogicException( 'The table factory must not be called for this tab.' );
-			}
+			},
+			$this->fallback
 		);
 	}
 
@@ -272,6 +281,34 @@ class MenuTest extends TestCase {
 	}
 
 	/**
+	 * A VIEW-only user who asks for the logs tab gets the fallback tab, and the logs table is never built.
+	 */
+	public function test_view_only_user_requesting_logs_gets_fallback_without_building_table() {
+		Functions\when( 'current_user_can' )->alias(
+			static function ( $cap ) {
+				return Capabilities::VIEW === $cap;
+			}
+		);
+		$_GET['tab'] = 'logs';
+		$built       = 0;
+
+		$output = $this->render(
+			$this->menu(
+				array(),
+				static function () use ( &$built ) {
+					++$built;
+					return new \stdClass();
+				}
+			)
+		);
+
+		$this->assertSame( 0, $built, 'The logs table factory must not run for a user without the logs capability.' );
+		$this->assertStringContainsString( 'No failed payments recorded yet', $output );
+		$this->assertStringNotContainsString( 'tab=logs', $output );
+		$this->assertSame( array(), $this->logger->entries );
+	}
+
+	/**
 	 * The dashboard is an honest empty state with no numbers.
 	 */
 	public function test_dashboard_shows_no_fake_numbers() {
@@ -344,6 +381,20 @@ class MenuTest extends TestCase {
 			public $search = array();
 
 			/**
+			 * Whether prepare_items() ran.
+			 *
+			 * @var bool
+			 */
+			public $prepared = false;
+
+			/**
+			 * Load rows.
+			 */
+			public function prepare_items() {
+				$this->prepared = true;
+			}
+
+			/**
 			 * Search box.
 			 *
 			 * @param string $text     Button text.
@@ -374,6 +425,7 @@ class MenuTest extends TestCase {
 		$output = $this->render( $menu );
 
 		$this->assertTrue( $prepared );
+		$this->assertTrue( $table->prepared, 'The logs template loads the rows.' );
 		$this->assertStringContainsString( '<form method="get">', $output );
 		$this->assertStringContainsString( '<input type="hidden" name="page" value="wcspr" />', $output );
 		$this->assertStringContainsString( '<input type="hidden" name="tab" value="logs" />', $output );

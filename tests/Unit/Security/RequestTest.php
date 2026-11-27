@@ -14,7 +14,7 @@ use SmartPaymentRecovery\Tests\Unit\TestCase;
 /**
  * Tests for the class.
  *
- * @covers 
+ * @covers \SmartPaymentRecovery\Security\Request
  */
 final class RequestTest extends TestCase {
 

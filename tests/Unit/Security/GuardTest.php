@@ -16,7 +16,7 @@ use SmartPaymentRecovery\Tests\Unit\TestCase;
 /**
  * Tests for the class.
  *
- * @covers 
+ * @covers \SmartPaymentRecovery\Security\Guard
  */
 final class GuardTest extends TestCase {
 

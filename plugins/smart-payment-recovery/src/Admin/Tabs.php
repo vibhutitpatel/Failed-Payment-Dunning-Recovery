@@ -129,6 +129,8 @@ final class Tabs {
 			|| ! is_string( $entry['cap'] )
 			|| '' === $entry['cap']
 			|| ! is_string( $entry['template'] )
+			// A NUL byte makes realpath() warn on PHP 7.4 and throw on PHP 8; reject it before the path is resolved.
+			|| false !== strpos( $entry['template'], "\0" )
 		) {
 			return false;
 		}
