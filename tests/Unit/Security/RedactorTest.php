@@ -245,4 +245,111 @@ final class RedactorTest extends TestCase {
 		$out = $this->redactor->redact_context( array( 'token' => 't' ) );
 		$this->assertSame( '[REDACTED]', $out['token'] );
 	}
+
+	/**
+	 * Cards beside short numbers are still redacted.
+	 *
+	 * @dataProvider adjacent_number_cases
+	 *
+	 * @param string $input Input.
+	 */
+	public function test_card_next_to_short_numbers_is_redacted( $input ) {
+		$out = $this->redactor->redact_text( $input );
+		$this->assertStringContainsString( '[REDACTED_CARD]', $out );
+		$this->assertStringNotContainsString( '4242', $out );
+		$this->assertStringNotContainsString( '4222222222222', $out );
+	}
+
+	/**
+	 * Provider.
+	 *
+	 * @return array<int, array<int, string>>
+	 */
+	public function adjacent_number_cases() {
+		return array(
+			array( '4242424242424242 12/26' ),
+			array( 'qty 1 4242424242424242' ),
+			array( 'order 12 4242 4242 4242 4242' ),
+			array( '4242424242424242 5 units' ),
+			array( '2026-11-27 4242424242424242' ),
+			array( '4242-4242-4242-4242 1' ),
+			array( 'ref 7-4242-4242-4242-4242' ),
+			array( 'v13 4222222222222' ),
+		);
+	}
+
+	/**
+	 * Long non-Luhn input is left alone (bounded work, no false positives).
+	 */
+	public function test_long_non_luhn_input_is_unchanged() {
+		$input = str_repeat( '1 ', 2000 );
+		$this->assertSame( $input, $this->redactor->redact_text( $input ) );
+	}
+
+	/**
+	 * Card inside a context string value.
+	 */
+	public function test_card_in_context_string_value() {
+		$out = $this->redactor->redact_context( array( 'note' => 'paid with 4242 4242 4242 4242 today' ) );
+		$this->assertSame( 'paid with [REDACTED_CARD] today', $out['note'] );
+	}
+
+	/**
+	 * Card held in an int or float.
+	 */
+	public function test_card_in_non_string_scalars() {
+		$out = $this->redactor->redact_context(
+			array(
+				'number' => 4242424242424242,
+				'float'  => 4242424242424242.0,
+				'small'  => 1700000000,
+				'order'  => 12345678901234,
+				'ratio'  => 1.5,
+				'flag'   => true,
+			)
+		);
+		$this->assertSame( '[REDACTED_CARD]', $out['number'] );
+		$this->assertSame( '[REDACTED_CARD]', $out['float'] );
+		$this->assertSame( 1700000000, $out['small'] );
+		$this->assertSame( 12345678901234, $out['order'] );
+		$this->assertSame( 1.5, $out['ratio'] );
+		$this->assertTrue( $out['flag'] );
+	}
+
+	/**
+	 * String keys have control characters removed.
+	 */
+	public function test_context_keys_are_stripped_of_control_chars() {
+		$out = $this->redactor->redact_context( array( "k\nINJECT" => 'v' ) );
+		$this->assertSame( array( 'k INJECT' => 'v' ), $out );
+	}
+
+	/**
+	 * Card numbers used as keys are replaced, including numeric-string keys PHP turns into ints.
+	 */
+	public function test_card_number_keys_are_replaced() {
+		$out = $this->redactor->redact_context( array( '4242424242424242' => 'a' ) );
+		$this->assertSame( array( '[REDACTED_CARD]' => 'a' ), $out );
+	}
+
+	/**
+	 * Colliding sanitized keys get a numeric suffix.
+	 */
+	public function test_key_collisions_get_suffix() {
+		$out = $this->redactor->redact_context(
+			array(
+				'4242424242424242'    => 'a',
+				'4242 4242 4242 4242' => 'b',
+				'4000056655665556'    => 'c',
+			)
+		);
+		$this->assertSame(
+			array(
+				'[REDACTED_CARD]'   => 'a',
+				'[REDACTED_CARD]#2' => 'b',
+				'[REDACTED_CARD]#3' => 'c',
+			),
+			$out
+		);
+	}
 }

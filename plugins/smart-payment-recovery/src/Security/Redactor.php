@@ -51,7 +51,7 @@ final class Redactor {
 			self::CARD_PATTERN,
 			function ( array $found ): string {
 				$digits = (string) preg_replace( '/\D/', '', $found[0] );
-				return $this->luhn( $digits ) ? '[REDACTED_CARD]' : $found[0];
+				return $this->contains_card( $digits ) ? '[REDACTED_CARD]' : $found[0];
 			},
 			$text
 		);
@@ -79,18 +79,85 @@ final class Redactor {
 		$out = array();
 		foreach ( $data as $key => $value ) {
 			if ( is_string( $key ) && 1 === preg_match( $pattern, $key ) ) {
-				$out[ $key ] = '[REDACTED]';
+				$redacted = '[REDACTED]';
 			} elseif ( is_array( $value ) ) {
-				$out[ $key ] = $depth + 1 >= self::MAX_DEPTH ? '[TRUNCATED]' : $this->walk( $value, $pattern, $depth + 1 );
+				$redacted = $depth + 1 >= self::MAX_DEPTH ? '[TRUNCATED]' : $this->walk( $value, $pattern, $depth + 1 );
 			} elseif ( is_object( $value ) ) {
-				$out[ $key ] = get_class( $value );
+				$redacted = get_class( $value );
 			} elseif ( is_string( $value ) ) {
-				$out[ $key ] = $this->redact_text( $value );
+				$redacted = $this->redact_text( $value );
+			} elseif ( is_int( $value ) || is_float( $value ) ) {
+				$redacted = $this->redact_number( $value );
 			} else {
-				$out[ $key ] = $value;
+				$redacted = $value;
 			}
+			$out = $this->put( $out, $key, $redacted );
 		}
 		return $out;
+	}
+
+	/**
+	 * Store a value under a sanitized key, never overwriting an existing entry.
+	 *
+	 * @param array<mixed> $out   Output so far.
+	 * @param int|string   $key   Original key.
+	 * @param mixed        $value Redacted value.
+	 * @return array<mixed>
+	 */
+	private function put( array $out, $key, $value ): array {
+		$original = (string) $key;
+		$clean    = $this->redact_text( $original );
+		if ( $clean === $original ) {
+			$out[ $key ] = $value;
+			return $out;
+		}
+		$candidate = $clean;
+		$n         = 1;
+		while ( array_key_exists( $candidate, $out ) ) {
+			++$n;
+			$candidate = $clean . '#' . $n;
+		}
+		$out[ $candidate ] = $value;
+		return $out;
+	}
+
+	/**
+	 * Redact an int or float that holds a card number.
+	 *
+	 * @param int|float $value Number.
+	 * @return int|float|string
+	 */
+	private function redact_number( $value ) {
+		$forms = array( (string) $value );
+		if ( is_float( $value ) ) {
+			$forms[] = sprintf( '%.0f', $value );
+		}
+		foreach ( $forms as $form ) {
+			if ( $this->redact_text( $form ) !== $form ) {
+				return '[REDACTED_CARD]';
+			}
+		}
+		return $value;
+	}
+
+	/**
+	 * Whether any contiguous 13 to 19 digit window of the digits passes Luhn.
+	 * At most 7 lengths times 7 offsets for a 19 digit candidate, so bounded work.
+	 *
+	 * @param string $digits Digits only (13 to 19 long).
+	 * @return bool
+	 */
+	private function contains_card( string $digits ): bool {
+		$total = strlen( $digits );
+		$max   = min( 19, $total );
+		for ( $len = 13; $len <= $max; $len++ ) {
+			for ( $offset = 0; $offset + $len <= $total; $offset++ ) {
+				if ( $this->luhn( substr( $digits, $offset, $len ) ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**
