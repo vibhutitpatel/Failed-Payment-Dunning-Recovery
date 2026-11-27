@@ -97,6 +97,14 @@ class SchemaTest extends TestCase {
 		$this->assertSame( '2', Schema::VERSION );
 		$this->assertStringContainsString( 'KEY created_at (created_at)', $this->statement( 'log' ) );
 		$this->assertStringContainsString( 'KEY recovered_at (recovered_at)', $this->statement( 'events' ) );
+		$this->assertStringContainsString( 'KEY detected_at (detected_at)', $this->statement( 'events' ) );
+		$this->assertSame(
+			array(
+				'events' => array( 'recovered_at', 'detected_at' ),
+				'log'    => array( 'created_at' ),
+			),
+			Schema::REQUIRED_INDEXES
+		);
 	}
 
 	/**

@@ -45,6 +45,11 @@ final class EventRepository extends AbstractRepository {
 	);
 
 	/**
+	 * Maximum events one retention pass deletes.
+	 */
+	const MAX_DELETE = 1000;
+
+	/**
 	 * Fields breakdown() may group by.
 	 */
 	const BREAKDOWN_FIELDS = array( 'gateway_id', 'failure_code', 'status' );
@@ -87,11 +92,12 @@ final class EventRepository extends AbstractRepository {
 	 * Required keys: subscription_id and renewal_order_id. Unknown keys are dropped.
 	 *
 	 * @param array<string, mixed> $row Column values.
-	 * @return int Id of the inserted or existing row; 0 on DB failure (logged).
+	 * @return array{id: int, created: bool} created is true only for a new row. On a duplicate renewal order the id
+	 *                                       is the existing row's and created is false. On DB failure id is 0 (logged).
 	 *
 	 * @throws \InvalidArgumentException When a required key is missing or the status is unknown.
 	 */
-	public function insert( array $row ): int {
+	public function insert_or_get( array $row ): array {
 		$now = gmdate( 'Y-m-d H:i:s' );
 		$row = array_merge(
 			array(
@@ -148,13 +154,19 @@ final class EventRepository extends AbstractRepository {
 		if ( false === $result ) {
 			$this->log_failure( 'Could not insert a recovery event.', $table, array( 'renewal_order_id' => $renewal_order_id ) );
 
-			return 0;
+			return array(
+				'id'      => 0,
+				'created' => false,
+			);
 		}
 
 		$id = (int) $this->wpdb->insert_id;
 
 		if ( $id > 0 ) {
-			return $id;
+			return array(
+				'id'      => $id,
+				'created' => true,
+			);
 		}
 
 		// INSERT IGNORE skipped a duplicate renewal order: hand back the row that is already there.
@@ -163,7 +175,10 @@ final class EventRepository extends AbstractRepository {
 		} catch ( \RuntimeException $e ) {
 			$this->log_failure( 'Could not read back an existing recovery event.', $table, array( 'renewal_order_id' => $renewal_order_id ) );
 
-			return 0;
+			return array(
+				'id'      => 0,
+				'created' => false,
+			);
 		}
 
 		if ( null === $existing ) {
@@ -175,10 +190,28 @@ final class EventRepository extends AbstractRepository {
 				)
 			);
 
-			return 0;
+			return array(
+				'id'      => 0,
+				'created' => false,
+			);
 		}
 
-		return (int) $existing['id'];
+		return array(
+			'id'      => (int) $existing['id'],
+			'created' => false,
+		);
+	}
+
+	/**
+	 * Insert an event, ignoring a duplicate renewal order. Wrapper over insert_or_get() for callers that only need the id.
+	 *
+	 * @param array<string, mixed> $row Column values.
+	 * @return int Id of the inserted or existing row; 0 on DB failure (logged).
+	 *
+	 * @throws \InvalidArgumentException When a required key is missing or the status is unknown.
+	 */
+	public function insert( array $row ): int {
+		return $this->insert_or_get( $row )['id'];
 	}
 
 	/**
@@ -187,7 +220,8 @@ final class EventRepository extends AbstractRepository {
 	 * @param int         $id            Event id.
 	 * @param string[]    $from_statuses Statuses the row may currently have.
 	 * @param string      $to            New status.
-	 * @param string|null $recovered_at  UTC datetime to store in recovered_at, or null to leave it.
+	 * @param string|null $recovered_at  UTC datetime to store in recovered_at. Null leaves the column alone, except when
+	 *                                  $to is recovered, where it defaults to now.
 	 * @return bool True when a row changed; false when none matched or the query failed (logged).
 	 *
 	 * @throws \InvalidArgumentException For an unknown status or an empty $from_statuses.
@@ -204,9 +238,14 @@ final class EventRepository extends AbstractRepository {
 		}
 
 		$from_statuses = array_values( $from_statuses );
-		$table         = $this->table( 'events' );
-		$set           = 'status = %s, updated_at = %s';
-		$args          = array( $to, gmdate( 'Y-m-d H:i:s' ) );
+
+		if ( EventStatus::RECOVERED === $to && null === $recovered_at ) {
+			$recovered_at = gmdate( 'Y-m-d H:i:s' );
+		}
+
+		$table = $this->table( 'events' );
+		$set   = 'status = %s, updated_at = %s';
+		$args  = array( $to, gmdate( 'Y-m-d H:i:s' ) );
 
 		if ( null !== $recovered_at ) {
 			$set   .= ', recovered_at = %s';
@@ -420,57 +459,70 @@ final class EventRepository extends AbstractRepository {
 	}
 
 	/**
-	 * Delete closed events detected before a UTC datetime, together with their attempts. Open events are kept.
+	 * Delete closed events detected before a UTC datetime. Open events are kept.
+	 *
+	 * Attempts are not touched here: the caller removes them for the returned ids with
+	 * AttemptRepository::delete_attempts_for_events(), after the events are gone, so a failed events DELETE never
+	 * leaves events without their attempts.
 	 *
 	 * @param string $utc   Cutoff, "Y-m-d H:i:s" UTC.
-	 * @param int    $limit Maximum events to delete (at least 1).
-	 * @return int Events deleted; 0 on failure (logged).
+	 * @param int    $limit Maximum events to delete, from 1 to 1000.
+	 * @return int[] Ids of the events actually deleted; empty on failure (logged).
 	 *
-	 * @throws \RuntimeException When the id lookup fails.
+	 * @throws \RuntimeException When an id lookup fails.
 	 */
-	public function delete_older_than( string $utc, int $limit ): int {
-		$table    = $this->table( 'events' );
-		$attempts = $this->table( 'attempts' );
-		$open     = EventStatus::open();
+	public function delete_older_than( string $utc, int $limit ): array {
+		$table = $this->table( 'events' );
+		$open  = EventStatus::open();
+		$guard = $this->placeholders( count( $open ), '%s' );
+		$limit = min( self::MAX_DELETE, max( 1, $limit ) );
 
 		$rows = $this->wpdb->get_results(
 			$this->wpdb->prepare(
-				"SELECT id FROM {$table} WHERE detected_at < %s AND status NOT IN (" . $this->placeholders( count( $open ), '%s' ) . ') ORDER BY id ASC LIMIT %d',
-				array_merge( array( $utc ), $open, array( max( 1, $limit ) ) )
+				"SELECT id FROM {$table} WHERE detected_at < %s AND status NOT IN ({$guard}) ORDER BY id ASC LIMIT %d",
+				array_merge( array( $utc ), $open, array( $limit ) )
 			),
 			'ARRAY_A'
 		);
 		$this->throw_on_query_error( $table );
 
+		$ids = $this->ids_from( $rows );
+
+		if ( array() === $ids ) {
+			return array();
+		}
+
+		$in = $this->placeholders( count( $ids ), '%d' );
+
+		// The closed-status guard is repeated: a row may have been reopened since the SELECT.
+		if ( false === $this->wpdb->query( $this->wpdb->prepare( "DELETE FROM {$table} WHERE id IN ({$in}) AND status NOT IN ({$guard})", array_merge( $ids, $open ) ) ) ) {
+			$this->log_failure( 'Could not delete expired events.', $table );
+
+			return array();
+		}
+
+		// Report only ids that are really gone.
+		$left = $this->wpdb->get_results( $this->wpdb->prepare( "SELECT id FROM {$table} WHERE id IN ({$in})", $ids ), 'ARRAY_A' );
+		$this->throw_on_query_error( $table );
+
+		return array_values( array_diff( $ids, $this->ids_from( $left ) ) );
+	}
+
+	/**
+	 * Integer ids from a result set with an id column.
+	 *
+	 * @param mixed $rows Query result.
+	 * @return int[]
+	 */
+	private function ids_from( $rows ): array {
 		$ids = array();
 
 		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
 			$ids[] = (int) $row['id'];
 		}
 
-		if ( array() === $ids ) {
-			return 0;
-		}
-
-		$in = $this->placeholders( count( $ids ), '%d' );
-
-		if ( false === $this->wpdb->query( $this->wpdb->prepare( "DELETE FROM {$attempts} WHERE event_id IN ({$in})", $ids ) ) ) {
-			$this->log_failure( 'Could not delete attempts of expired events.', $attempts );
-
-			return 0;
-		}
-
-		$deleted = $this->wpdb->query( $this->wpdb->prepare( "DELETE FROM {$table} WHERE id IN ({$in})", $ids ) );
-
-		if ( false === $deleted ) {
-			$this->log_failure( 'Could not delete expired events.', $table );
-
-			return 0;
-		}
-
-		return (int) $deleted;
+		return $ids;
 	}
-
 	/**
 	 * SELECT list: every event column plus the attempt count from a correlated subquery.
 	 *

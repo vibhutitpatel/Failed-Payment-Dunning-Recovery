@@ -28,6 +28,15 @@ final class Schema {
 	const TABLES = array( 'events', 'attempts', 'emails', 'audit', 'log' );
 
 	/**
+	 * Indexes added or relied on since version 2, by short table name. The migrator verifies them before it
+	 * stores the version, because dbDelta() can fail to add a KEY without any table going missing.
+	 */
+	const REQUIRED_INDEXES = array(
+		'events' => array( 'recovered_at', 'detected_at' ),
+		'log'    => array( 'created_at' ),
+	);
+
+	/**
 	 * Full table name for a short name.
 	 *
 	 * @param string      $short  One of events, attempts, emails, audit, log.
@@ -98,7 +107,8 @@ final class Schema {
   KEY status_detected (status,detected_at),
   KEY customer_id (customer_id),
   KEY subscription_id (subscription_id),
-  KEY recovered_at (recovered_at)
+  KEY recovered_at (recovered_at),
+  KEY detected_at (detected_at)
 ) {$charset_collate};",
 			"CREATE TABLE {$attempts} (
   id bigint(20) unsigned NOT NULL AUTO_INCREMENT,

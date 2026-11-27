@@ -531,42 +531,147 @@ class EventRepositoryTest extends TestCase {
 	}
 
 	/**
-	 * Retention deletes only closed events, with their attempts.
+	 * Retention deletes closed events first, repeats the closed guard, and returns the ids really gone.
 	 */
-	public function test_delete_older_than_deletes_closed_events_and_attempts() {
+	public function test_delete_older_than_deletes_closed_events_and_returns_ids() {
 		$this->wpdb->on(
 			'get_results',
-			static function () {
-				return array(
-					array( 'id' => '4' ),
-					array( 'id' => '9' ),
-				);
+			static function ( $sql ) {
+				if ( 0 === strpos( $sql, 'SELECT id FROM wp_wcspr_events WHERE detected_at' ) ) {
+					return array(
+						array( 'id' => '4' ),
+						array( 'id' => '9' ),
+					);
+				}
+				// Read-back: id 9 was reopened and is still there.
+				return array( array( 'id' => '9' ) );
 			}
 		);
 		$this->wpdb->on(
 			'query',
-			static function ( $sql ) {
-				return 0 === strpos( $sql, 'DELETE FROM wp_wcspr_events' ) ? 2 : 5;
+			static function () {
+				return 1;
 			}
 		);
 
-		$this->assertSame( 2, $this->repo->delete_older_than( '2026-01-01 00:00:00', 100 ) );
+		$this->assertSame( array( 4 ), $this->repo->delete_older_than( '2026-01-01 00:00:00', 5000 ) );
 
 		$select = $this->wpdb->sql( 'get_results' )[0];
 		$this->assertStringContainsString( "detected_at < '2026-01-01 00:00:00'", $select );
 		$this->assertStringContainsString( "status NOT IN ('pending', 'retrying')", $select );
-		$this->assertStringContainsString( 'LIMIT 100', $select );
+		$this->assertStringContainsString( 'LIMIT 1000', $select );
 
 		$queries = $this->wpdb->sql( 'query' );
-		$this->assertStringContainsString( 'DELETE FROM wp_wcspr_attempts WHERE event_id IN (4, 9)', $queries[0] );
-		$this->assertStringContainsString( 'DELETE FROM wp_wcspr_events WHERE id IN (4, 9)', $queries[1] );
+		$this->assertCount( 1, $queries );
+		$this->assertStringContainsString( "DELETE FROM wp_wcspr_events WHERE id IN (4, 9) AND status NOT IN ('pending', 'retrying')", $queries[0] );
+		$this->assertStringNotContainsString( 'attempts', $queries[0] );
+	}
+
+	/**
+	 * A failed events DELETE returns no ids, so the caller removes no attempts.
+	 */
+	public function test_delete_older_than_failure_returns_empty() {
+		$this->wpdb->on(
+			'get_results',
+			static function () {
+				return array( array( 'id' => '4' ) );
+			}
+		);
+		$this->wpdb->on(
+			'query',
+			function () {
+				$this->wpdb->fail_with( 'deadlock' );
+				return false;
+			}
+		);
+
+		$this->assertSame( array(), $this->repo->delete_older_than( '2026-01-01 00:00:00', 10 ) );
+		$this->assertCount( 1, $this->logger->at( 'error' ) );
 	}
 
 	/**
 	 * Nothing to delete issues no delete.
 	 */
 	public function test_delete_older_than_with_no_rows() {
-		$this->assertSame( 0, $this->repo->delete_older_than( '2026-01-01 00:00:00', 100 ) );
+		$this->assertSame( array(), $this->repo->delete_older_than( '2026-01-01 00:00:00', 100 ) );
 		$this->assertSame( array(), $this->wpdb->sql( 'query' ) );
+	}
+
+	/**
+	 * A new row reports created = true.
+	 */
+	public function test_insert_or_get_reports_created() {
+		$this->wpdb->on(
+			'query',
+			function () {
+				$this->wpdb->db()->insert_id = 7;
+				return 1;
+			}
+		);
+
+		$this->assertSame(
+			array(
+				'id'      => 7,
+				'created' => true,
+			),
+			$this->repo->insert_or_get( $this->row() )
+		);
+	}
+
+	/**
+	 * A duplicate renewal order reports the existing id with created = false.
+	 */
+	public function test_insert_or_get_reports_existing_row_as_not_created() {
+		$this->wpdb->on(
+			'query',
+			static function () {
+				return 0;
+			}
+		);
+		$this->wpdb->on(
+			'get_row',
+			static function () {
+				return array( 'id' => '42' );
+			}
+		);
+
+		$this->assertSame(
+			array(
+				'id'      => 42,
+				'created' => false,
+			),
+			$this->repo->insert_or_get( $this->row() )
+		);
+	}
+
+	/**
+	 * A database failure reports id 0 and logs.
+	 */
+	public function test_insert_or_get_failure() {
+		$this->wpdb->on(
+			'query',
+			function () {
+				$this->wpdb->fail_with( 'boom' );
+				return false;
+			}
+		);
+
+		$this->assertSame(
+			array(
+				'id'      => 0,
+				'created' => false,
+			),
+			$this->repo->insert_or_get( $this->row() )
+		);
+		$this->assertCount( 1, $this->logger->at( 'error' ) );
+	}
+
+	/**
+	 * Recovering without a timestamp stamps recovered_at with the current UTC time.
+	 */
+	public function test_update_status_to_recovered_defaults_recovered_at() {
+		$this->repo->update_status( 4, EventStatus::open(), EventStatus::RECOVERED );
+
+		$this->assertMatchesRegularExpression( "/recovered_at = '\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}'/", $this->wpdb->sql( 'query' )[0] );
 	}
 }

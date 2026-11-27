@@ -16,6 +16,26 @@ use SmartPaymentRecovery\Logging\LoggerInterface;
 final class Migrator implements Registrable {
 
 	/**
+	 * Option used as an atomic lock while a request migrates.
+	 */
+	const LOCK = 'wcspr_migrating';
+
+	/**
+	 * Seconds after which a lock is considered stale.
+	 */
+	const LOCK_TTL = 300;
+
+	/**
+	 * Transient set after a failed migration, so requests do not retry on every load.
+	 */
+	const BACKOFF = 'wcspr_migrate_backoff';
+
+	/**
+	 * Backoff length in seconds (15 minutes).
+	 */
+	const BACKOFF_SECONDS = 900;
+
+	/**
 	 * Database handle.
 	 *
 	 * @var \wpdb
@@ -62,15 +82,57 @@ final class Migrator implements Registrable {
 	/**
 	 * Run dbDelta when the stored version differs from Schema::VERSION.
 	 *
-	 * The version option is updated only when every table exists afterwards.
+	 * Only one request migrates at a time (option lock), and after a failure further attempts wait for a backoff
+	 * transient. The version is stored only when every table and every required index exists.
 	 *
-	 * @return bool True when the schema is current, false when a table is still missing.
+	 * @return bool True when the schema is current, false when migration was skipped or incomplete.
 	 */
 	public function maybe_migrate(): bool {
 		if ( (string) get_option( Schema::OPTION, '' ) === Schema::VERSION ) {
 			return true;
 		}
 
+		if ( false !== get_transient( self::BACKOFF ) ) {
+			return false;
+		}
+
+		if ( ! $this->acquire_lock() ) {
+			return false;
+		}
+
+		try {
+			return $this->migrate();
+		} finally {
+			delete_option( self::LOCK );
+		}
+	}
+
+	/**
+	 * Take the migration lock. add_option() fails when the option exists, which makes it atomic.
+	 * A lock older than LOCK_TTL is stale (a request died) and is taken over.
+	 *
+	 * @return bool
+	 */
+	private function acquire_lock(): bool {
+		if ( add_option( self::LOCK, time(), '', false ) ) {
+			return true;
+		}
+
+		if ( time() - (int) get_option( self::LOCK, 0 ) <= self::LOCK_TTL ) {
+			return false;
+		}
+
+		delete_option( self::LOCK );
+
+		return (bool) add_option( self::LOCK, time(), '', false );
+	}
+
+	/**
+	 * Run dbDelta and verify the result.
+	 *
+	 * @return bool
+	 */
+	private function migrate(): bool {
 		if ( ! function_exists( 'dbDelta' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		}
@@ -90,25 +152,51 @@ final class Migrator implements Registrable {
 			}
 		}
 
-		$missing = $this->missing_tables();
+		$missing         = $this->missing_tables();
+		$missing_indexes = $this->missing_indexes();
 
-		if ( array() !== $missing ) {
+		if ( array() !== $missing || array() !== $missing_indexes ) {
 			$this->logger->error(
-				'Database migration incomplete: tables missing after dbDelta.',
+				'Database migration incomplete: tables or indexes missing after dbDelta.',
 				array(
 					'tables'  => $missing,
+					'indexes' => $missing_indexes,
 					'version' => Schema::VERSION,
 				)
 			);
+			set_transient( self::BACKOFF, 1, self::BACKOFF_SECONDS );
 
 			return false;
 		}
 
+		delete_transient( self::BACKOFF );
 		update_option( Schema::OPTION, Schema::VERSION, true );
 
 		return true;
 	}
 
+	/**
+	 * Required indexes that do not exist, as "table.index".
+	 *
+	 * @return string[]
+	 */
+	private function missing_indexes(): array {
+		$missing = array();
+
+		foreach ( Schema::REQUIRED_INDEXES as $short => $keys ) {
+			$table = Schema::table( $short, $this->db->prefix );
+
+			foreach ( $keys as $key ) {
+				$rows = $this->db->get_results( $this->db->prepare( "SHOW INDEX FROM {$table} WHERE Key_name = %s", $key ), 'ARRAY_A' ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- Table from Schema::table().
+
+				if ( ! is_array( $rows ) || array() === $rows ) {
+					$missing[] = $table . '.' . $key;
+				}
+			}
+		}
+
+		return $missing;
+	}
 	/**
 	 * Tables that do not exist.
 	 *

@@ -28,6 +28,13 @@ class MigratorTest extends TestCase {
 	private $options = array();
 
 	/**
+	 * Fake transient store, name => [value, ttl].
+	 *
+	 * @var array<string, array<int, mixed>>
+	 */
+	private $transients = array();
+
+	/**
 	 * Number of dbDelta calls.
 	 *
 	 * @var int
@@ -56,7 +63,41 @@ class MigratorTest extends TestCase {
 		$this->options     = array();
 		$this->delta_calls = 0;
 		$this->updates     = array();
+		$this->transients  = array();
 		$this->logger      = new RecordingLogger();
+
+		Functions\when( 'add_option' )->alias(
+			function ( $name, $value = '' ) {
+				if ( array_key_exists( $name, $this->options ) ) {
+					return false;
+				}
+				$this->options[ $name ] = $value;
+				return true;
+			}
+		);
+		Functions\when( 'delete_option' )->alias(
+			function ( $name ) {
+				unset( $this->options[ $name ] );
+				return true;
+			}
+		);
+		Functions\when( 'get_transient' )->alias(
+			function ( $name ) {
+				return $this->transients[ $name ][0] ?? false;
+			}
+		);
+		Functions\when( 'set_transient' )->alias(
+			function ( $name, $value, $ttl = 0 ) {
+				$this->transients[ $name ] = array( $value, $ttl );
+				return true;
+			}
+		);
+		Functions\when( 'delete_transient' )->alias(
+			function ( $name ) {
+				unset( $this->transients[ $name ] );
+				return true;
+			}
+		);
 
 		Functions\when( 'get_option' )->alias(
 			function ( $name, $fallback = false ) {
@@ -81,10 +122,11 @@ class MigratorTest extends TestCase {
 	/**
 	 * Build a fake wpdb.
 	 *
-	 * @param string[] $missing Short table names reported absent.
+	 * @param string[] $missing         Short table names reported absent.
+	 * @param string[] $missing_indexes Index names (Key_name) reported absent.
 	 * @return \Mockery\MockInterface
 	 */
-	private function fake_db( array $missing = array() ) {
+	private function fake_db( array $missing = array(), array $missing_indexes = array() ) {
 		$db             = \Mockery::mock( 'wpdb' );
 		$db->prefix     = 'wp_';
 		$db->last_error = '';
@@ -97,6 +139,16 @@ class MigratorTest extends TestCase {
 		$db->shouldReceive( 'prepare' )->andReturnUsing(
 			static function ( $query, $arg ) {
 				return str_replace( '%s', "'" . $arg . "'", $query );
+			}
+		);
+		$db->shouldReceive( 'get_results' )->andReturnUsing(
+			static function ( $query ) use ( $missing_indexes ) {
+				foreach ( $missing_indexes as $key ) {
+					if ( false !== strpos( $query, "Key_name = '" . $key . "'" ) ) {
+						return array();
+					}
+				}
+				return array( array( 'Key_name' => 'x' ) );
 			}
 		);
 		$db->shouldReceive( 'get_var' )->andReturnUsing(
@@ -227,8 +279,92 @@ class MigratorTest extends TestCase {
 	 */
 	public function test_retries_after_failed_run() {
 		$this->assertFalse( ( new Migrator( $this->fake_db( array( 'log' ) ), $this->logger ) )->maybe_migrate() );
+		$this->assertArrayHasKey( 'wcspr_migrate_backoff', $this->transients );
+		$this->transients = array();
 		$this->assertTrue( ( new Migrator( $this->fake_db(), $this->logger ) )->maybe_migrate() );
 		$this->assertSame( 10, $this->delta_calls );
 		$this->assertSame( Schema::VERSION, $this->options['wcspr_db_version'] );
+	}
+
+	/**
+	 * A fresh lock held by another request means this one skips and runs nothing.
+	 */
+	public function test_lock_held_means_skipped() {
+		$this->options['wcspr_migrating'] = time() - 10;
+
+		$this->assertFalse( ( new Migrator( $this->fake_db(), $this->logger ) )->maybe_migrate() );
+		$this->assertSame( 0, $this->delta_calls );
+		$this->assertArrayHasKey( 'wcspr_migrating', $this->options, 'Another request still owns the lock.' );
+	}
+
+	/**
+	 * A lock older than 300 seconds is stale and is taken over, then released.
+	 */
+	public function test_stale_lock_is_taken_over() {
+		$this->options['wcspr_migrating'] = time() - 301;
+
+		$this->assertTrue( ( new Migrator( $this->fake_db(), $this->logger ) )->maybe_migrate() );
+		$this->assertSame( 5, $this->delta_calls );
+		$this->assertArrayNotHasKey( 'wcspr_migrating', $this->options );
+	}
+
+	/**
+	 * The lock is released on success and on failure.
+	 */
+	public function test_lock_is_released_after_run() {
+		( new Migrator( $this->fake_db( array( 'log' ) ), $this->logger ) )->maybe_migrate();
+
+		$this->assertArrayNotHasKey( 'wcspr_migrating', $this->options );
+	}
+
+	/**
+	 * The lock is released when dbDelta throws.
+	 */
+	public function test_lock_is_released_when_migration_throws() {
+		Functions\when( 'dbDelta' )->alias(
+			static function () {
+				throw new \RuntimeException( 'boom' );
+			}
+		);
+
+		try {
+			( new Migrator( $this->fake_db(), $this->logger ) )->maybe_migrate();
+			$this->fail( 'Expected exception.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertArrayNotHasKey( 'wcspr_migrating', $this->options );
+		}
+	}
+
+	/**
+	 * While the failure backoff transient exists, nothing runs.
+	 */
+	public function test_backoff_means_skipped() {
+		$this->transients['wcspr_migrate_backoff'] = array( 1, 900 );
+
+		$this->assertFalse( ( new Migrator( $this->fake_db(), $this->logger ) )->maybe_migrate() );
+		$this->assertSame( 0, $this->delta_calls );
+		$this->assertArrayNotHasKey( 'wcspr_migrating', $this->options );
+	}
+
+	/**
+	 * A required index that is still missing blocks the version bump and starts a 15 minute backoff.
+	 */
+	public function test_missing_index_means_no_version_bump_and_backoff() {
+		$migrator = new Migrator( $this->fake_db( array(), array( 'detected_at' ) ), $this->logger );
+
+		$this->assertFalse( $migrator->maybe_migrate() );
+		$this->assertSame( array(), $this->updates );
+		$this->assertSame( 900, $this->transients['wcspr_migrate_backoff'][1] );
+
+		$errors = $this->logger->at( 'error' );
+		$this->assertSame( array( 'wp_wcspr_events.detected_at' ), $errors[ count( $errors ) - 1 ]['context']['indexes'] );
+	}
+
+	/**
+	 * Success clears the backoff transient.
+	 */
+	public function test_success_clears_backoff() {
+		$this->assertTrue( ( new Migrator( $this->fake_db(), $this->logger ) )->maybe_migrate() );
+		$this->assertArrayNotHasKey( 'wcspr_migrate_backoff', $this->transients );
 	}
 }
