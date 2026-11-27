@@ -305,7 +305,7 @@ class SettingsTest extends TestCase {
 	 * Test: boolean strings never stored truthy.
 	 */
 	public function test_boolean_strings_never_stored_truthy() {
-		foreach ( array( 'no', 'false', '0', '', array( '1' ), 1, true ) as $value ) {
+		foreach ( array( 'no', 'yes', 'false', '0', '', array( '1' ), 1 ) as $value ) {
 			$result = $this->settings()->sanitize(
 				array(
 					'delete_data_on_uninstall' => $value,
@@ -316,6 +316,67 @@ class SettingsTest extends TestCase {
 			$this->assertFalse( $result['delete_data_on_uninstall'], var_export( $value, true ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export
 			$this->assertFalse( $result['logs_for_shop_manager'], var_export( $value, true ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export
 		}
+
+		$result = $this->settings()->sanitize(
+			array(
+				'delete_data_on_uninstall' => true,
+				'logs_for_shop_manager'    => true,
+			)
+		);
+		$this->assertTrue( $result['delete_data_on_uninstall'] );
+		$this->assertTrue( $result['logs_for_shop_manager'] );
+	}
+
+	/**
+	 * WordPress sanitizes twice on a first save; the second pass must not change the result.
+	 */
+	public function test_sanitize_is_idempotent() {
+		$inputs = array(
+			'first save, both ticked' => array(
+				'log_level'                => 'info',
+				'retention_days'           => '45',
+				'delete_data_on_uninstall' => '1',
+				'logs_for_shop_manager'    => '1',
+				'upgrade_url'              => 'https://example.com/pro/',
+			),
+			'nothing ticked'          => array( 'log_level' => 'debug' ),
+			'bad values'              => array(
+				'log_level'      => 'verbose',
+				'retention_days' => '99999',
+				'upgrade_url'    => 'http://example.com/',
+			),
+			'empty'                   => array(),
+			'not an array'            => 'junk',
+		);
+
+		foreach ( $inputs as $name => $input ) {
+			$once  = $this->settings()->sanitize( $input );
+			$twice = $this->settings()->sanitize( $once );
+
+			$this->assertSame( $once, $twice, $name );
+		}
+
+		$both = $this->settings()->sanitize( $inputs['first save, both ticked'] );
+		$this->assertTrue( $this->settings()->sanitize( $both )['logs_for_shop_manager'] );
+		$this->assertTrue( $this->settings()->sanitize( $both )['delete_data_on_uninstall'] );
+	}
+
+	/**
+	 * The second pass over an already-corrected value raises no further errors.
+	 */
+	public function test_double_pass_raises_no_duplicate_errors() {
+		$once = $this->settings()->sanitize(
+			array(
+				'log_level'      => 'verbose',
+				'retention_days' => '99999',
+				'upgrade_url'    => 'http://example.com/',
+			)
+		);
+		$this->assertSame( array( 'wcspr_log_level', 'wcspr_retention_days', 'wcspr_upgrade_url' ), $this->errors );
+
+		$this->errors = array();
+		$this->settings()->sanitize( $once );
+		$this->assertSame( array(), $this->errors );
 	}
 
 	/**
@@ -407,6 +468,18 @@ class SettingsTest extends TestCase {
 		$this->assertSame( 1, $this->grants );
 
 		$settings->on_add( Settings::OPTION, array( 'logs_for_shop_manager' => false ) );
+		$this->assertSame( 1, $this->grants );
+	}
+
+	/**
+	 * A first save with the flag ticked, after two sanitize passes, re-grants on add.
+	 */
+	public function test_first_save_flag_survives_double_pass_and_regrants() {
+		$settings = $this->settings();
+		$value    = $settings->sanitize( $settings->sanitize( array( 'logs_for_shop_manager' => '1' ) ) );
+
+		$this->assertTrue( $value['logs_for_shop_manager'] );
+		$settings->on_add( Settings::OPTION, $value );
 		$this->assertSame( 1, $this->grants );
 	}
 
@@ -530,6 +603,102 @@ class SettingsTest extends TestCase {
 		$html = (string) ob_get_clean();
 		$this->assertStringContainsString( 'type="url"', $html );
 		$this->assertStringContainsString( 'name="wcspr_settings[upgrade_url]"', $html );
+	}
+
+	/**
+	 * Record every value passed to the escaping functions, escaping like WordPress would.
+	 *
+	 * @return \ArrayObject<string, string[]>
+	 */
+	private function spy_escapes(): \ArrayObject {
+		$calls = new \ArrayObject(
+			array(
+				'esc_attr' => array(),
+				'esc_html' => array(),
+				'esc_url'  => array(),
+			)
+		);
+
+		foreach ( array( 'esc_attr', 'esc_html', 'esc_url' ) as $fn ) {
+			Functions\when( $fn )->alias(
+				static function ( $value ) use ( $calls, $fn ) {
+					$list         = $calls[ $fn ];
+					$list[]       = $value;
+					$calls[ $fn ] = $list;
+					return htmlspecialchars( (string) $value, ENT_QUOTES );
+				}
+			);
+		}
+
+		return $calls;
+	}
+
+	/**
+	 * Every dynamic value in the select is passed through an escaping function.
+	 */
+	public function test_log_level_field_escapes_every_dynamic_value() {
+		$this->stored = array( 'log_level' => 'error' );
+		$calls        = $this->spy_escapes();
+
+		ob_start();
+		$this->settings()->render_log_level();
+		ob_end_clean();
+
+		$this->assertContains( 'wcspr_settings[log_level]', $calls['esc_attr'] );
+		foreach ( array( 'debug', 'info', 'warning', 'error', 'critical' ) as $level ) {
+			$this->assertContains( $level, $calls['esc_attr'], 'option value ' . $level );
+			$this->assertContains( $level, $calls['esc_html'], 'option label ' . $level );
+		}
+	}
+
+	/**
+	 * Every dynamic value in the number input is passed through esc_attr.
+	 */
+	public function test_retention_field_escapes_every_dynamic_value() {
+		$this->stored = array( 'retention_days' => 45 );
+		$calls        = $this->spy_escapes();
+
+		ob_start();
+		$this->settings()->render_retention_days();
+		ob_end_clean();
+
+		foreach ( array( '1', '3650', 'wcspr_settings[retention_days]', '45' ) as $value ) {
+			$this->assertContains( $value, $calls['esc_attr'], $value );
+		}
+	}
+
+	/**
+	 * Both checkboxes escape their name and label.
+	 */
+	public function test_checkbox_fields_escape_every_dynamic_value() {
+		foreach ( array( 'delete_data_on_uninstall', 'logs_for_shop_manager' ) as $key ) {
+			$calls  = $this->spy_escapes();
+			$method = 'render_' . $key;
+
+			ob_start();
+			$this->settings()->$method();
+			ob_end_clean();
+
+			$this->assertContains( 'wcspr_settings[' . $key . ']', $calls['esc_attr'], $key );
+			$this->assertContains( 'wcspr-' . $key, $calls['esc_attr'], $key . ' id' );
+			$this->assertCount( 1, $calls['esc_html'], $key . ' label' );
+		}
+	}
+
+	/**
+	 * The URL input escapes its name with esc_attr and its value with esc_url.
+	 */
+	public function test_upgrade_url_field_escapes_every_dynamic_value() {
+		$this->stored = array( 'upgrade_url' => 'https://example.com/"><script>' );
+		$calls        = $this->spy_escapes();
+
+		ob_start();
+		$this->settings()->render_upgrade_url();
+		$html = (string) ob_get_clean();
+
+		$this->assertContains( 'wcspr_settings[upgrade_url]', $calls['esc_attr'] );
+		$this->assertContains( 'https://example.com/"><script>', $calls['esc_url'] );
+		$this->assertStringNotContainsString( '<script>', $html );
 	}
 
 	/**

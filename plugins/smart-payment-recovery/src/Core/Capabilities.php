@@ -41,7 +41,7 @@ final class Capabilities {
 	}
 
 	/**
-	 * Whether a boolean setting is on. Only a non-empty value counts, so "0" and "" are off.
+	 * Whether a boolean setting is on. Only true or "1" counts, so "0", "no" and "" are off.
 	 *
 	 * @param string $key Settings key.
 	 * @return bool
@@ -49,7 +49,7 @@ final class Capabilities {
 	public static function setting_enabled( string $key ): bool {
 		$settings = self::settings();
 
-		return ! empty( $settings[ $key ] );
+		return Flag::is_on( $settings[ $key ] ?? null );
 	}
 
 	/**

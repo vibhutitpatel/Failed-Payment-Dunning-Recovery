@@ -8,6 +8,7 @@
 namespace SmartPaymentRecovery\Admin;
 
 use SmartPaymentRecovery\Core\Capabilities;
+use SmartPaymentRecovery\Core\Flag;
 use SmartPaymentRecovery\Core\Registrable;
 use SmartPaymentRecovery\Logging\LogLevel;
 
@@ -145,8 +146,8 @@ final class Settings implements Registrable {
 		}
 
 		// Same truthiness the Capabilities and Uninstaller readers apply.
-		$out['delete_data_on_uninstall'] = ! empty( $raw['delete_data_on_uninstall'] );
-		$out['logs_for_shop_manager']    = ! empty( $raw['logs_for_shop_manager'] );
+		$out['delete_data_on_uninstall'] = Flag::is_on( $raw['delete_data_on_uninstall'] ?? null );
+		$out['logs_for_shop_manager']    = Flag::is_on( $raw['logs_for_shop_manager'] ?? null );
 
 		if ( isset( $raw['upgrade_url'] ) && $this->is_https_url( $raw['upgrade_url'] ) ) {
 			$out['upgrade_url'] = $raw['upgrade_url'];
@@ -194,9 +195,9 @@ final class Settings implements Registrable {
 			}
 		}
 
-		// A checkbox is on only for the exact string "1"; a missing key means unchecked.
+		// A checkbox is on for the string "1" or boolean true (a second sanitize pass sees true); missing means unchecked.
 		foreach ( array( 'delete_data_on_uninstall', 'logs_for_shop_manager' ) as $flag ) {
-			$result[ $flag ] = isset( $input[ $flag ] ) && '1' === $input[ $flag ];
+			$result[ $flag ] = Flag::is_on( $input[ $flag ] ?? null );
 		}
 
 		if ( array_key_exists( 'upgrade_url', $input ) ) {
@@ -223,8 +224,8 @@ final class Settings implements Registrable {
 	 * @return void
 	 */
 	public function on_update( $old_value, $value ): void {
-		$old = is_array( $old_value ) && ! empty( $old_value['logs_for_shop_manager'] );
-		$new = is_array( $value ) && ! empty( $value['logs_for_shop_manager'] );
+		$old = is_array( $old_value ) && Flag::is_on( $old_value['logs_for_shop_manager'] ?? null );
+		$new = is_array( $value ) && Flag::is_on( $value['logs_for_shop_manager'] ?? null );
 
 		if ( $old !== $new ) {
 			call_user_func( $this->regrant );
@@ -241,7 +242,7 @@ final class Settings implements Registrable {
 	public function on_add( $option, $value ): void {
 		unset( $option );
 
-		if ( is_array( $value ) && ! empty( $value['logs_for_shop_manager'] ) ) {
+		if ( is_array( $value ) && Flag::is_on( $value['logs_for_shop_manager'] ?? null ) ) {
 			call_user_func( $this->regrant );
 		}
 	}

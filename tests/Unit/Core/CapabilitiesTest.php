@@ -144,6 +144,21 @@ class CapabilitiesTest extends TestCase {
 	}
 
 	/**
+	 * Only a real true or the string "1" counts as on; stray strings never do.
+	 */
+	public function test_stray_strings_are_not_enabled() {
+		foreach ( array( 'no', 'yes', 'false', '0', '', 1, array( '1' ) ) as $value ) {
+			$this->settings = array( 'logs_for_shop_manager' => $value );
+			$this->assertFalse( Capabilities::setting_enabled( 'logs_for_shop_manager' ), var_export( $value, true ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export
+		}
+
+		foreach ( array( true, '1' ) as $value ) {
+			$this->settings = array( 'logs_for_shop_manager' => $value );
+			$this->assertTrue( Capabilities::setting_enabled( 'logs_for_shop_manager' ) );
+		}
+	}
+
+	/**
 	 * A non-array option falls back to defaults.
 	 */
 	public function test_non_array_settings_use_defaults() {

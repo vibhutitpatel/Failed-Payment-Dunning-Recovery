@@ -146,6 +146,22 @@ class UninstallTest extends TestCase {
 	}
 
 	/**
+	 * Stray strings such as "no" or "yes" never trigger deletion; true does.
+	 */
+	public function test_stray_strings_never_opt_in_to_deletion() {
+		foreach ( array( 'no', 'yes', 'false', '0', 1 ) as $value ) {
+			$this->queries     = array();
+			$this->settings[1] = array( 'delete_data_on_uninstall' => $value );
+			Uninstaller::run();
+			$this->assertSame( array(), $this->queries, var_export( $value, true ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export
+		}
+
+		$this->settings[1] = array( 'delete_data_on_uninstall' => true );
+		Uninstaller::run();
+		$this->assertNotSame( array(), $this->queries );
+	}
+
+	/**
 	 * Opt-in drops tables and deletes options.
 	 */
 	public function test_drops_tables_when_opted_in() {
