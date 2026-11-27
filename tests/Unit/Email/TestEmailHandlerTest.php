@@ -213,7 +213,7 @@ class TestEmailHandlerTest extends TestCase {
 				throw new \LogicException( 'nonce' );
 			}
 		);
-		$this->email->shouldReceive( 'trigger' )->never();
+		$this->email->shouldReceive( 'trigger_test' )->never();
 
 		try {
 			$_POST = array( 'template' => 'failed' );
@@ -243,7 +243,7 @@ class TestEmailHandlerTest extends TestCase {
 
 		// Rate limit: five allowed, the sixth is refused.
 		$this->can = true;
-		$this->email->shouldReceive( 'trigger' )->times( 5 )->andReturn( true );
+		$this->email->shouldReceive( 'trigger_test' )->times( 5 )->andReturn( true );
 
 		for ( $i = 0; $i < 6; $i++ ) {
 			$this->run_handler();
@@ -258,7 +258,7 @@ class TestEmailHandlerTest extends TestCase {
 	 */
 	public function test_test_email_without_events_sends_nothing() {
 		$this->mem->events = array();
-		$this->email->shouldReceive( 'trigger' )->never();
+		$this->email->shouldReceive( 'trigger_test' )->never();
 
 		$this->run_handler();
 
@@ -270,7 +270,7 @@ class TestEmailHandlerTest extends TestCase {
 	 * The recipient is always the current user, and the send is logged with code test.
 	 */
 	public function test_test_email_goes_to_current_user_only_and_is_logged_as_test() {
-		$this->email->shouldReceive( 'trigger' )->once()->with( Mockery::type( 'WC_Order' ), Mockery::type( 'WC_Order' ), 'admin@example.com' )->andReturn( true );
+		$this->email->shouldReceive( 'trigger_test' )->once()->with( Mockery::type( 'WC_Order' ), Mockery::type( 'WC_Order' ), 'admin@example.com' )->andReturn( true );
 
 		$this->run_handler( 'reminder' );
 
@@ -285,7 +285,7 @@ class TestEmailHandlerTest extends TestCase {
 	 * A send that returns false is a failed test.
 	 */
 	public function test_test_email_failure_notice() {
-		$this->email->shouldReceive( 'trigger' )->andReturn( false );
+		$this->email->shouldReceive( 'trigger_test' )->andReturn( false );
 
 		$this->run_handler();
 
@@ -298,7 +298,7 @@ class TestEmailHandlerTest extends TestCase {
 	 * An exception is logged and reported, never thrown.
 	 */
 	public function test_test_email_exception_is_logged() {
-		$this->email->shouldReceive( 'trigger' )->andThrow( new \RuntimeException( 'smtp down' ) );
+		$this->email->shouldReceive( 'trigger_test' )->andThrow( new \RuntimeException( 'smtp down' ) );
 
 		$this->run_handler();
 
@@ -309,12 +309,41 @@ class TestEmailHandlerTest extends TestCase {
 	/**
 	 * An unknown posted template falls back to the first one.
 	 */
-	public function test_unknown_template_falls_back_to_failed() {
-		$this->email->shouldReceive( 'trigger' )->andReturn( true );
+	public function test_unknown_template_is_rejected() {
+		$this->email->shouldReceive( 'trigger_test' )->never();
 
 		$this->run_handler( 'evil' );
 
-		$this->assertSame( 'failed', $this->mem->emails[1]['template'] );
+		$this->assertSame( 'test_failed', $this->notice() );
+		$this->assertSame( array(), $this->mem->emails );
+		$this->assertCount( 1, $this->logger->at( 'warning' ) );
+	}
+
+	/**
+	 * Ruling P24: the test email needs manage_woocommerce as well as the settings capability, and a denial is logged.
+	 */
+	public function test_test_email_requires_manage_woocommerce() {
+		Functions\when( 'wp_die' )->alias(
+			static function () {
+				throw new \LogicException( 'forbidden' );
+			}
+		);
+		Functions\when( 'current_user_can' )->alias(
+			static function ( $cap ) {
+				return Capabilities::SETTINGS === $cap;
+			}
+		);
+		$this->email->shouldReceive( 'trigger_test' )->never();
+
+		try {
+			$this->run_handler();
+			$this->fail( 'A user without manage_woocommerce must be stopped.' );
+		} catch ( \LogicException $e ) {
+			$this->assertSame( 'forbidden', $e->getMessage() );
+		}
+
+		$this->assertSame( array(), $this->mem->emails );
+		$this->assertSame( 'manage_woocommerce', $this->logger->at( 'warning' )[0]['context']['cap'] );
 	}
 
 	/**
@@ -329,10 +358,11 @@ class TestEmailHandlerTest extends TestCase {
 				return true;
 			}
 		);
-		$this->email->shouldReceive( 'trigger' )->andReturn( true );
+		$this->email->shouldReceive( 'trigger_test' )->andReturn( true );
 
 		$this->run_handler();
 
 		$this->assertContains( Capabilities::SETTINGS, $asked );
+		$this->assertContains( 'manage_woocommerce', $asked );
 	}
 }

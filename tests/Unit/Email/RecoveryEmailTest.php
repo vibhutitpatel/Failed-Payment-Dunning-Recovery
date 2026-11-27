@@ -57,16 +57,21 @@ class RecoveryEmailTest extends TestCase {
 	/**
 	 * Order double.
 	 *
-	 * @param string $email Billing email.
+	 * @param string $email    Billing email.
+	 * @param bool   $with_url Whether the payment URL is expected to be read.
 	 * @return \Mockery\MockInterface
 	 */
-	private function order( string $email = 'buyer@example.com' ) {
+	private function order( string $email = 'buyer@example.com', bool $with_url = true ) {
 		$order = Mockery::mock( 'WC_Order' );
 		$order->shouldReceive( 'get_billing_email' )->andReturn( $email );
 		$order->shouldReceive( 'get_order_number' )->andReturn( '1042' );
 		$order->shouldReceive( 'get_total' )->andReturn( '19.99' );
 		$order->shouldReceive( 'get_currency' )->andReturn( 'EUR' );
-		$order->shouldReceive( 'get_checkout_payment_url' )->andReturn( 'https://shop.test/pay/1042?key=wc_order_x' );
+		if ( $with_url ) {
+			$order->shouldReceive( 'get_checkout_payment_url' )->andReturn( 'https://shop.test/pay/1042?key=wc_order_x' );
+		} else {
+			$order->shouldReceive( 'get_checkout_payment_url' )->never();
+		}
 
 		return $order;
 	}
@@ -74,12 +79,17 @@ class RecoveryEmailTest extends TestCase {
 	/**
 	 * Subscription double.
 	 *
+	 * @param bool $with_url Whether the change-payment URL is expected to be read.
 	 * @return \Mockery\MockInterface
 	 */
-	private function subscription() {
+	private function subscription( bool $with_url = true ) {
 		$subscription = Mockery::mock( 'WC_Order' );
 		$subscription->shouldReceive( 'get_order_number' )->andReturn( '900' );
-		$subscription->shouldReceive( 'get_change_payment_method_url' )->andReturn( 'https://shop.test/my-account/change/900' );
+		if ( $with_url ) {
+			$subscription->shouldReceive( 'get_change_payment_method_url' )->andReturn( 'https://shop.test/my-account/change/900' );
+		} else {
+			$subscription->shouldReceive( 'get_change_payment_method_url' )->never();
+		}
 
 		return $subscription;
 	}
@@ -156,12 +166,69 @@ class RecoveryEmailTest extends TestCase {
 	/**
 	 * The test-email path overrides the recipient.
 	 */
-	public function test_trigger_recipient_override() {
+	public function test_trigger_test_recipient_override() {
+		Functions\when( 'wc_get_page_permalink' )->justReturn( 'https://shop.test/my-account/' );
 		$email = new PaymentFailedEmail();
 
-		$email->trigger( $this->order( 'customer@example.com' ), $this->subscription(), 'admin@example.com' );
+		$email->trigger_test( $this->order( 'customer@example.com', false ), $this->subscription( false ), 'admin@example.com' );
 
 		$this->assertSame( 'admin@example.com', $email->sent[0][0] );
+	}
+
+	/**
+	 * Ruling P24: a test email carries no order-key link, so no payment key leaves the site.
+	 */
+	public function test_test_email_has_no_order_key_link() {
+		Functions\when( 'wc_get_page_permalink' )->alias(
+			static function ( $page ) {
+				return 'myaccount' === $page ? 'https://shop.test/my-account/' : '';
+			}
+		);
+		$email = new PaymentFailedEmail();
+
+		$this->assertTrue( $email->trigger_test( $this->order( 'customer@example.com', false ), $this->subscription( false ), 'admin@example.com' ) );
+
+		$args = $this->template_call[1];
+
+		$this->assertSame( 'https://shop.test/my-account/', $args['pay_url'] );
+		$this->assertSame( 'https://shop.test/my-account/', $args['update_payment_url'] );
+		$this->assertTrue( $args['is_test'] );
+		$this->assertStringNotContainsString( 'key=', $args['pay_url'] . $args['update_payment_url'] );
+	}
+
+	/**
+	 * Ruling P24: the subject of a test email starts with [Test], and a real send does not.
+	 */
+	public function test_test_email_subject_prefixed() {
+		Functions\when( 'wc_get_page_permalink' )->justReturn( 'https://shop.test/my-account/' );
+		$email = new PaymentFailedEmail();
+
+		$email->trigger_test( $this->order( 'customer@example.com', false ), $this->subscription( false ), 'admin@example.com' );
+		$email->trigger( $this->order(), $this->subscription() );
+
+		$this->assertSame( '[Test] There was a problem with your payment for order 1042', $email->sent[0][1] );
+		$this->assertSame( 'There was a problem with your payment for order 1042', $email->sent[1][1] );
+		$this->assertFalse( $this->template_call[1]['is_test'], 'test mode must not leak into the next send' );
+	}
+
+	/**
+	 * Test mode never reaches the order's own payment URL.
+	 */
+	public function test_test_mode_resets_after_an_exception() {
+		Functions\when( 'wc_get_page_permalink' )->justReturn( 'https://shop.test/my-account/' );
+		$email = new PaymentFailedEmail();
+		$bad   = Mockery::mock( 'WC_Order' );
+		$bad->shouldReceive( 'get_order_number' )->andThrow( new \RuntimeException( 'x' ) );
+
+		try {
+			$email->trigger_test( $bad, $this->subscription( false ), 'admin@example.com' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertSame( 'x', $e->getMessage() );
+		}
+
+		$email->trigger( $this->order(), $this->subscription() );
+
+		$this->assertSame( 'There was a problem with your payment for order 1042', $email->sent[0][1] );
 	}
 
 	/**
@@ -260,6 +327,7 @@ class RecoveryEmailTest extends TestCase {
 			}
 		);
 		Functions\when( 'wptexturize' )->returnArg();
+		Functions\when( 'get_bloginfo' )->justReturn( 'UTF-8' );
 		Functions\when( 'wpautop' )->returnArg();
 		Functions\when( 'do_action' )->justReturn( null );
 
@@ -270,16 +338,20 @@ class RecoveryEmailTest extends TestCase {
 	 * Render a template with hostile values.
 	 *
 	 * @param string $file Template path under templates/.
-	 * @param string $key  Template key.
+	 * @param string $key     Template key.
+	 * @param string $amount  Amount HTML.
+	 * @param bool   $test    Whether to render in test mode.
+	 * @param string $heading Email heading.
 	 * @return string
 	 */
-	private function render( string $file, string $key ): string {
-		$email_heading      = '<b>Heading</b>';
+	private function render( string $file, string $key, string $amount = '<span>19.99 EUR</span>', bool $test = false, string $heading = '<b>Heading</b>' ): string {
+		$email_heading      = $heading;
+		$is_test            = $test;
 		$order              = $this->order();
 		$subscription       = $this->subscription();
 		$pay_url            = 'https://shop.test/pay/1042?key=a&b=<x>';
 		$update_payment_url = 'https://shop.test/update?k=<y>';
-		$amount_html        = '<span>19.99 EUR</span>';
+		$amount_html        = $amount;
 		$additional_content = '<i>Extra</i>';
 		$template_key       = $key;
 		$sent_to_admin      = false;
@@ -309,7 +381,7 @@ class RecoveryEmailTest extends TestCase {
 			$plain_calls = $this->spy_escapes();
 			$this->render( 'emails/plain/wcspr-recovery.php', $key );
 
-			$this->assertContains( '1042', $plain_calls['esc_html'], $key . ' plain order number' );
+			$this->assertSame( array(), $plain_calls['esc_html'], 'the plain template does not HTML-escape' );
 			$this->assertContains( 'https://shop.test/pay/1042?key=a&b=<x>', $plain_calls['esc_url'], $key . ' plain pay url' );
 		}
 	}
@@ -348,5 +420,46 @@ class RecoveryEmailTest extends TestCase {
 		$this->render( 'emails/wcspr-recovery.php', 'failed' );
 
 		$this->assertSame( array( 'woocommerce_email_header', 'woocommerce_email_footer' ), $seen );
+	}
+
+	/**
+	 * Ruling I3: wc_price() entities are decoded in the plain text email.
+	 */
+	public function test_plain_amount_entities_are_decoded() {
+		$this->spy_escapes();
+
+		$out = $this->render( 'emails/plain/wcspr-recovery.php', 'failed', '<span class="amount"><bdi><span>&#36;</span>10.00</bdi></span>' );
+
+		$this->assertStringContainsString( 'Amount due: $10.00', $out );
+		$this->assertStringNotContainsString( '&#36;', $out );
+
+		$out = $this->render( 'emails/plain/wcspr-recovery.php', 'failed', '<span>&euro;5.50 &amp; tax</span>' );
+
+		$this->assertStringContainsString( 'Amount due: €5.50 & tax', $out );
+	}
+
+	/**
+	 * The plain template strips tags and control characters but keeps new lines.
+	 */
+	public function test_plain_template_strips_tags_and_control_characters() {
+		$this->spy_escapes();
+
+		$out = $this->render( 'emails/plain/wcspr-recovery.php', 'failed', '<span>1.00</span>', false, "<b>Head\x07ing</b>" );
+
+		$this->assertStringContainsString( '= Heading =', $out );
+		$this->assertStringNotContainsString( "\x07", $out );
+		$this->assertStringContainsString( "\n", $out );
+	}
+
+	/**
+	 * The test notice line is shown only in test mode, in both templates.
+	 */
+	public function test_test_notice_line_only_in_test_mode() {
+		$this->spy_escapes();
+
+		foreach ( array( 'emails/wcspr-recovery.php', 'emails/plain/wcspr-recovery.php' ) as $file ) {
+			$this->assertStringContainsString( 'This is a test email. Links point to the My Account page.', $this->render( $file, 'failed', '<span>1</span>', true ), $file );
+			$this->assertStringNotContainsString( 'This is a test email', $this->render( $file, 'failed' ), $file );
+		}
 	}
 }

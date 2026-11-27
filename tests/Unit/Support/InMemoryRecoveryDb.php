@@ -43,6 +43,13 @@ final class InMemoryRecoveryDb {
 	public $emails = array();
 
 	/**
+	 * Options table rows (name => value), used by the send lock.
+	 *
+	 * @var array<string, string>
+	 */
+	public $options = array();
+
+	/**
 	 * Called with the SQL before every statement runs. May throw or mutate the store to simulate races.
 	 *
 	 * @var callable|null
@@ -121,6 +128,26 @@ final class InMemoryRecoveryDb {
 	public function query( string $sql ) {
 		$this->hook( $sql );
 
+		if ( 1 === preg_match( "/^INSERT IGNORE INTO \S+_options \(option_name, option_value, autoload\) VALUES \('([^']*)', '([^']*)', 'no'\)$/", $sql, $m ) ) {
+			if ( isset( $this->options[ $m[1] ] ) ) {
+				return 0;
+			}
+
+			$this->options[ $m[1] ] = $m[2];
+
+			return 1;
+		}
+
+		if ( 1 === preg_match( "/^UPDATE \S+_options SET option_value = '([^']*)' WHERE option_name = '([^']*)' AND option_value = '([^']*)'$/", $sql, $m ) ) {
+			if ( ! isset( $this->options[ $m[2] ] ) || $this->options[ $m[2] ] !== $m[3] ) {
+				return 0;
+			}
+
+			$this->options[ $m[2] ] = $m[1];
+
+			return 1;
+		}
+
 		if ( 0 === strpos( $sql, 'INSERT IGNORE INTO' ) && false !== strpos( $sql, '_wcspr_events' ) ) {
 			return $this->insert_event( $sql );
 		}
@@ -151,6 +178,10 @@ final class InMemoryRecoveryDb {
 			$row = $this->attempts[ (int) $m[1] ] ?? null;
 
 			return null === $row ? null : (string) $row['attempt_no'];
+		}
+
+		if ( 1 === preg_match( "/^SELECT option_value FROM \S+_options WHERE option_name = '([^']*)'$/", $sql, $m ) ) {
+			return $this->options[ $m[1] ] ?? null;
 		}
 
 		$pattern = "/^SELECT COUNT\(\*\) FROM \S+ WHERE event_id = (\d+) AND template = '(\w+)' AND status = 'sent' AND error_code <> 'test'$/";

@@ -19,7 +19,9 @@ use SmartPaymentRecovery\Recovery\StateCheck;
  * Handles the wcspr_send_recovery_email Action Scheduler job.
  *
  * Order of checks: template allow-list, event, StateCheck (order paid or gone, subscription gone or inactive),
- * already-sent log row, enabled flag, recipient, send. Every outcome is written to the email log, which never holds an
+ * already-sent log row, enabled flag, recipient, then a per-(event, template) lock, a second already-sent check under
+ * the lock, and the send. The lock stops overlapping runs of the same job from both sending; the second check covers a
+ * run that finished between the first check and the lock. Every outcome is written to the email log, which never holds an
  * address or a message body. The event status is never changed here: only the WCS renewal hook recovers an event.
  */
 final class EmailDispatcher implements Registrable {
@@ -60,6 +62,13 @@ final class EmailDispatcher implements Registrable {
 	private $resolver;
 
 	/**
+	 * Send lock.
+	 *
+	 * @var SendLock
+	 */
+	private $lock;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param EventRepository    $events   Event repository.
@@ -67,13 +76,15 @@ final class EmailDispatcher implements Registrable {
 	 * @param StateCheck         $state    State check.
 	 * @param LoggerInterface    $logger   Logger.
 	 * @param callable           $resolver Receives a template key and returns a RecoveryEmail or null.
+	 * @param SendLock           $lock     Send lock.
 	 */
-	public function __construct( EventRepository $events, EmailLogRepository $log, StateCheck $state, LoggerInterface $logger, callable $resolver ) {
+	public function __construct( EventRepository $events, EmailLogRepository $log, StateCheck $state, LoggerInterface $logger, callable $resolver, SendLock $lock ) {
 		$this->events   = $events;
 		$this->log      = $log;
 		$this->state    = $state;
 		$this->logger   = $logger;
 		$this->resolver = $resolver;
+		$this->lock     = $lock;
 	}
 
 	/**
@@ -191,20 +202,46 @@ final class EmailDispatcher implements Registrable {
 			return;
 		}
 
-		if ( $email->trigger( $order, $subscription ) ) {
-			$this->log->record( $event_id, $template, EmailLogRepository::STATUS_SENT, '' );
+		if ( ! $this->lock->acquire( $event_id, $template ) ) {
+			$this->skip( $event_id, $template, 'locked' );
 
 			return;
 		}
 
-		$this->logger->error(
-			'WooCommerce reported that a recovery email was not sent.',
-			array(
-				'event_id' => $event_id,
-				'template' => $template,
-			)
-		);
-		$this->log->record( $event_id, $template, EmailLogRepository::STATUS_FAILED, 'send_false' );
+		try {
+			// Another run may have finished between the first check and the lock.
+			if ( $this->log->has_sent( $event_id, $template ) ) {
+				$this->skip( $event_id, $template, 'already_sent' );
+
+				return;
+			}
+
+			if ( $email->trigger( $order, $subscription ) ) {
+				if ( ! $this->log->record( $event_id, $template, EmailLogRepository::STATUS_SENT, '' ) ) {
+					// The mail is out but nothing records it, so a later job could send it again.
+					$this->logger->error(
+						'A recovery email was sent but its log row could not be written; a repeat send is possible.',
+						array(
+							'event_id' => $event_id,
+							'template' => $template,
+						)
+					);
+				}
+
+				return;
+			}
+
+			$this->logger->error(
+				'WooCommerce reported that a recovery email was not sent.',
+				array(
+					'event_id' => $event_id,
+					'template' => $template,
+				)
+			);
+			$this->log->record( $event_id, $template, EmailLogRepository::STATUS_FAILED, 'send_false' );
+		} finally {
+			$this->lock->release( $event_id, $template );
+		}
 	}
 
 	/**

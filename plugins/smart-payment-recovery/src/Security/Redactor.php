@@ -95,6 +95,12 @@ final class Redactor {
 	);
 
 	/**
+	 * Email addresses. Possessive quantifiers keep matching linear, and the lookbehind makes a match start only at the
+	 * start of a run of address characters, so a long run without an @ is scanned once rather than from every offset.
+	 */
+	const EMAIL_PATTERN = '/(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]++@[A-Za-z0-9\-]++(?:\.[A-Za-z0-9\-]++)++/';
+
+	/**
 	 * Redact one string.
 	 *
 	 * @param string $text Raw text.
@@ -134,6 +140,7 @@ final class Redactor {
 	private function redact_normalized( string $text, int $limit ): string {
 		$text = $this->cap( $text, $limit );
 		$text = (string) preg_replace( self::SECRET_PATTERNS, '[REDACTED_SECRET]', $text );
+		$text = (string) preg_replace( self::EMAIL_PATTERN, '[REDACTED_EMAIL]', $text );
 
 		return (string) preg_replace_callback(
 			self::SPAN_PATTERN,

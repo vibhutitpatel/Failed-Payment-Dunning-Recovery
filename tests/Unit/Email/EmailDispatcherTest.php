@@ -14,6 +14,7 @@ use SmartPaymentRecovery\Database\EmailLogRepository;
 use SmartPaymentRecovery\Database\EventRepository;
 use SmartPaymentRecovery\Email\EmailDispatcher;
 use SmartPaymentRecovery\Email\RecoveryEmail;
+use SmartPaymentRecovery\Email\SendLock;
 use SmartPaymentRecovery\Recovery\StateCheck;
 use SmartPaymentRecovery\Tests\Unit\Support\InMemoryRecoveryDb;
 use SmartPaymentRecovery\Tests\Unit\Support\RecordingLogger;
@@ -62,6 +63,13 @@ class EmailDispatcherTest extends TestCase {
 	private $resolved = array();
 
 	/**
+	 * Option names passed to delete_option().
+	 *
+	 * @var string[]
+	 */
+	private $deleted = array();
+
+	/**
 	 * Set up.
 	 */
 	protected function set_up() {
@@ -87,6 +95,15 @@ class EmailDispatcherTest extends TestCase {
 
 		$this->world( $this->order(), $this->subscription() );
 
+		Functions\when( 'delete_option' )->alias(
+			function ( $name ) {
+				$this->deleted[] = $name;
+				unset( $this->mem->options[ $name ] );
+
+				return true;
+			}
+		);
+
 		$this->dispatcher = new EmailDispatcher(
 			new EventRepository( $this->mem->db(), $this->logger ),
 			new EmailLogRepository( $this->mem->db(), $this->logger ),
@@ -96,7 +113,8 @@ class EmailDispatcherTest extends TestCase {
 				$this->resolved[] = $template;
 
 				return $this->email;
-			}
+			},
+			new SendLock( $this->mem->db(), $this->logger )
 		);
 	}
 
@@ -400,7 +418,8 @@ class EmailDispatcherTest extends TestCase {
 			$this->logger,
 			static function () {
 				return null;
-			}
+			},
+			new SendLock( $this->mem->db(), $this->logger )
 		);
 
 		$dispatcher->handle( 5, 'failed' );
@@ -423,5 +442,141 @@ class EmailDispatcherTest extends TestCase {
 		$this->dispatcher->handle( 5, 'failed' );
 
 		$this->assertCount( 1, $this->logger->at( 'error' ) );
+	}
+
+	/**
+	 * Ruling P23: a pair that another run holds is skipped, and the other run's lock is left alone.
+	 */
+	public function test_locked_pair_is_skipped() {
+		$this->mem->options['wcspr_lock_mail_5_failed'] = (string) time();
+		$held = $this->mem->options['wcspr_lock_mail_5_failed'];
+		$this->email->shouldReceive( 'trigger' )->never();
+
+		$this->dispatcher->handle( 5, 'failed' );
+
+		$this->assertSame( array( array( 'failed', 'skipped', 'locked' ) ), $this->log_rows() );
+		$this->assertSame( $held, $this->mem->options['wcspr_lock_mail_5_failed'] );
+		$this->assertSame( array(), $this->deleted, 'a lock this run did not take must not be released' );
+	}
+
+	/**
+	 * Another template of the same event is not blocked by the lock.
+	 */
+	public function test_lock_is_per_template() {
+		$this->mem->options['wcspr_lock_mail_5_failed'] = (string) time();
+		$this->email->shouldReceive( 'trigger' )->once()->andReturn( true );
+
+		$this->dispatcher->handle( 5, 'reminder' );
+
+		$this->assertSame( array( array( 'reminder', 'sent', '' ) ), $this->log_rows() );
+	}
+
+	/**
+	 * A lock older than 600 seconds is taken over.
+	 */
+	public function test_stale_lock_taken_over() {
+		$this->mem->options['wcspr_lock_mail_5_failed'] = (string) ( time() - 601 );
+		$this->email->shouldReceive( 'trigger' )->once()->andReturn( true );
+
+		$this->dispatcher->handle( 5, 'failed' );
+
+		$this->assertSame( array( array( 'failed', 'sent', '' ) ), $this->log_rows() );
+		$this->assertSame( array( 'wcspr_lock_mail_5_failed' ), $this->deleted );
+	}
+
+	/**
+	 * A lock younger than the limit is still held.
+	 */
+	public function test_fresh_lock_is_not_taken_over() {
+		$this->mem->options['wcspr_lock_mail_5_failed'] = (string) ( time() - 300 );
+		$this->email->shouldReceive( 'trigger' )->never();
+
+		$this->dispatcher->handle( 5, 'failed' );
+
+		$this->assertSame( array( array( 'failed', 'skipped', 'locked' ) ), $this->log_rows() );
+	}
+
+	/**
+	 * The lock is released after a send and after an exception.
+	 */
+	public function test_lock_released_after_send_and_after_exception() {
+		$this->email->shouldReceive( 'trigger' )->andReturn( true );
+		$this->dispatcher->handle( 5, 'failed' );
+
+		$this->assertSame( array( 'wcspr_lock_mail_5_failed' ), $this->deleted );
+		$this->assertArrayNotHasKey( 'wcspr_lock_mail_5_failed', $this->mem->options );
+
+		$this->deleted = array();
+		$this->email->shouldReceive( 'trigger' )->andThrow( new \RuntimeException( 'mail broke' ) );
+		$this->dispatcher->handle( 5, 'reminder' );
+
+		$this->assertSame( array( 'wcspr_lock_mail_5_reminder' ), $this->deleted );
+		$this->assertArrayNotHasKey( 'wcspr_lock_mail_5_reminder', $this->mem->options );
+	}
+
+	/**
+	 * The sent row is checked again after the lock is taken: a run that finished in between wins.
+	 */
+	public function test_sent_is_rechecked_after_lock() {
+		$this->mem->before = function ( $sql ) {
+			if ( 0 === strpos( $sql, 'INSERT IGNORE INTO wp_options' ) && array() === $this->mem->emails ) {
+				$this->mem->emails[1] = array(
+					'id'         => 1,
+					'event_id'   => 5,
+					'template'   => 'failed',
+					'status'     => 'sent',
+					'error_code' => '',
+				);
+			}
+		};
+		$this->email->shouldReceive( 'trigger' )->never();
+
+		$this->dispatcher->handle( 5, 'failed' );
+
+		$this->assertSame( 'skipped', $this->mem->emails[2]['status'] );
+		$this->assertSame( 'already_sent', $this->mem->emails[2]['error_code'] );
+		$this->assertSame( array( 'wcspr_lock_mail_5_failed' ), $this->deleted );
+	}
+
+	/**
+	 * If the mail went out but the log row could not be written, the error names the event and template.
+	 */
+	public function test_record_sent_failure_logged() {
+		$this->mem->recorder->on(
+			'insert',
+			static function () {
+				return false;
+			}
+		);
+		$this->email->shouldReceive( 'trigger' )->once()->andReturn( true );
+
+		$this->dispatcher->handle( 5, 'failed' );
+
+		$found = array_filter(
+			$this->logger->at( 'error' ),
+			static function ( $entry ) {
+				return isset( $entry['context']['event_id'], $entry['context']['template'] ) && 5 === $entry['context']['event_id'] && 'failed' === $entry['context']['template'];
+			}
+		);
+
+		$this->assertNotSame( array(), $found );
+		$this->assertSame( array( 'wcspr_lock_mail_5_failed' ), $this->deleted );
+	}
+
+	/**
+	 * When the lock cannot be taken because of a database failure, nothing is sent.
+	 */
+	public function test_lock_query_failure_does_not_send() {
+		$this->mem->recorder->on(
+			'query',
+			static function ( $sql ) {
+				return 0 === strpos( $sql, 'INSERT IGNORE INTO wp_options' ) ? false : 1;
+			}
+		);
+		$this->email->shouldReceive( 'trigger' )->never();
+
+		$this->dispatcher->handle( 5, 'failed' );
+
+		$this->assertNotSame( array(), $this->logger->at( 'error' ) );
 	}
 }

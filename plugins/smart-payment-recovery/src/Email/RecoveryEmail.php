@@ -34,6 +34,13 @@ abstract class RecoveryEmail extends \WC_Email {
 	public $subscription = null;
 
 	/**
+	 * Whether this send is an admin test: the subject is marked and no order-specific link is used.
+	 *
+	 * @var bool
+	 */
+	private $test_mode = false;
+
+	/**
 	 * Constructor. Subclasses set id, title and description first.
 	 */
 	public function __construct() {
@@ -63,10 +70,53 @@ abstract class RecoveryEmail extends \WC_Email {
 	 *
 	 * @param \WC_Order $order        The unpaid renewal order.
 	 * @param \WC_Order $subscription The subscription it belongs to.
-	 * @param string    $recipient    Optional recipient that replaces the billing address (the test email).
 	 * @return bool True when WooCommerce reports the mail as sent; false when there is no valid recipient or send() fails.
 	 */
-	public function trigger( $order, $subscription, string $recipient = '' ): bool {
+	public function trigger( $order, $subscription ): bool {
+		return $this->deliver( $order, $subscription, '' );
+	}
+
+	/**
+	 * Send a test version to one address (the admin who asked for it).
+	 *
+	 * The subject starts with "[Test]", the body says it is a test, and both links point to the My Account page, so
+	 * no order key leaves the site. The order number and amount are still those of the order passed in.
+	 *
+	 * @param \WC_Order $order        An existing order, used for its number and amount.
+	 * @param \WC_Order $subscription Its subscription.
+	 * @param string    $recipient    The address to send to.
+	 * @return bool
+	 */
+	public function trigger_test( $order, $subscription, string $recipient ): bool {
+		$this->test_mode = true;
+
+		try {
+			return $this->deliver( $order, $subscription, $recipient );
+		} finally {
+			$this->test_mode = false;
+		}
+	}
+
+	/**
+	 * Subject, marked in test mode.
+	 *
+	 * @return string
+	 */
+	public function get_subject() {
+		$subject = (string) parent::get_subject();
+
+		return $this->test_mode ? __( '[Test]', 'smart-payment-recovery' ) . ' ' . $subject : $subject;
+	}
+
+	/**
+	 * Build and send.
+	 *
+	 * @param \WC_Order $order        Order.
+	 * @param \WC_Order $subscription Subscription.
+	 * @param string    $recipient    Recipient that replaces the billing address, or an empty string.
+	 * @return bool
+	 */
+	private function deliver( $order, $subscription, string $recipient ): bool {
 		$this->setup_locale();
 
 		try {
@@ -121,12 +171,21 @@ abstract class RecoveryEmail extends \WC_Email {
 		$amount     = '';
 
 		if ( $order instanceof \WC_Order ) {
-			$pay_url = (string) $order->get_checkout_payment_url();
-			$amount  = wc_price( $order->get_total(), array( 'currency' => $order->get_currency() ) );
+			$amount = wc_price( $order->get_total(), array( 'currency' => $order->get_currency() ) );
 		}
 
-		if ( $subscription instanceof \WC_Order && is_callable( array( $subscription, 'get_change_payment_method_url' ) ) ) {
-			$update_url = (string) call_user_func( array( $subscription, 'get_change_payment_method_url' ) );
+		if ( $this->test_mode ) {
+			// No order key may leave the site in a test: both links go to the My Account page.
+			$pay_url    = (string) wc_get_page_permalink( 'myaccount' );
+			$update_url = $pay_url;
+		} else {
+			if ( $order instanceof \WC_Order ) {
+				$pay_url = (string) $order->get_checkout_payment_url();
+			}
+
+			if ( $subscription instanceof \WC_Order && is_callable( array( $subscription, 'get_change_payment_method_url' ) ) ) {
+				$update_url = (string) call_user_func( array( $subscription, 'get_change_payment_method_url' ) );
+			}
 		}
 
 		return array(
@@ -138,6 +197,7 @@ abstract class RecoveryEmail extends \WC_Email {
 			'amount_html'        => $amount,
 			'additional_content' => $this->get_additional_content(),
 			'template_key'       => $this->template_key(),
+			'is_test'            => $this->test_mode,
 			'sent_to_admin'      => false,
 			'plain_text'         => $plain_text,
 			'email'              => $this,

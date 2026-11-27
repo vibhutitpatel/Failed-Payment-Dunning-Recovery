@@ -1024,4 +1024,57 @@ X' ]
 	public function test_task_list_view_is_unchanged() {
 		$this->assertSame( 'task_list_view', $this->redactor->redact_text( 'task_list_view' ) );
 	}
+
+	/**
+	 * An email address is redacted.
+	 */
+	public function test_email_address_is_redacted() {
+		$this->assertSame( 'Invalid address: [REDACTED_EMAIL] given', $this->redactor->redact_text( 'Invalid address: jane.doe+shop@mail.example.co.uk given' ) );
+	}
+
+	/**
+	 * Two addresses are both redacted.
+	 */
+	public function test_two_email_addresses_are_redacted() {
+		$this->assertSame( '[REDACTED_EMAIL], [REDACTED_EMAIL]', $this->redactor->redact_text( 'a@b.com, c.d@e-f.org' ) );
+	}
+
+	/**
+	 * An address next to a card number: both are redacted.
+	 */
+	public function test_email_next_to_card_number_both_redacted() {
+		$out = $this->redactor->redact_text( 'user@example.com paid with 4111 1111 1111 1111' );
+
+		$this->assertSame( '[REDACTED_EMAIL] paid with [REDACTED_CARD]', $out );
+	}
+
+	/**
+	 * Addresses inside context values are redacted too.
+	 */
+	public function test_email_in_context_is_redacted() {
+		$out = $this->redactor->redact_context( array( 'error' => 'Invalid address: x@y.com' ) );
+
+		$this->assertSame( 'Invalid address: [REDACTED_EMAIL]', $out['error'] );
+	}
+
+	/**
+	 * Text with @ signs but no address is untouched, and a long a@ run is capped like any text.
+	 */
+	public function test_at_signs_without_a_domain_are_kept_and_capped() {
+		$this->assertSame( 'a@b and @c', $this->redactor->redact_text( 'a@b and @c' ) );
+		$this->assertLessThanOrEqual( Redactor::MAX_TEXT_BYTES + 20, strlen( $this->redactor->redact_text( str_repeat( 'a@', 32768 * 2 ) ) ) );
+	}
+
+	/**
+	 * A 64 KB run of a@ and a 64 KB run without an @ are handled quickly. Wall-clock bound: composer test:perf.
+	 *
+	 * @group performance
+	 */
+	public function test_email_pattern_is_fast_on_hostile_input() {
+		foreach ( array( str_repeat( 'a@', 32768 ), str_repeat( 'a', 65536 ), str_repeat( 'a.', 32768 ) . '@' ) as $input ) {
+			$start = microtime( true );
+			$this->redactor->redact_text( $input );
+			$this->assertLessThan( 1.0, microtime( true ) - $start );
+		}
+	}
 }

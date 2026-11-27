@@ -54,6 +54,7 @@ final class RecordingWpdb {
 	public function __construct() {
 		$this->mock             = \Mockery::mock( 'wpdb' );
 		$this->mock->prefix     = 'wp_';
+		$this->mock->options    = 'wp_options';
 		$this->mock->last_error = '';
 		$this->mock->insert_id  = 0;
 

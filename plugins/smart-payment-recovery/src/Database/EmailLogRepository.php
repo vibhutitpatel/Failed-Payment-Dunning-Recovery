@@ -83,6 +83,8 @@ final class EmailLogRepository extends AbstractRepository {
 	 * @return bool
 	 *
 	 * @throws \RuntimeException When the query fails, so a failure is never read as "not sent".
+	 *
+	 * @phpstan-impure Another request can write a sent row between two calls.
 	 */
 	public function has_sent( int $event_id, string $template ): bool {
 		$table = $this->table( 'emails' );

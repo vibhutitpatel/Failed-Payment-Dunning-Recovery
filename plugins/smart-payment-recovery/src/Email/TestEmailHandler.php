@@ -21,12 +21,19 @@ use SmartPaymentRecovery\Security\Request;
  * Sends one recovery email to the signed-in admin, built from the most recent real event.
  *
  * It bypasses the state check, the already-sent check and the enabled flag, because it exists to preview the
- * email. It never sends to a customer. Each test is written to the email log with the code "test"; the log's
+ * email. It never sends to a customer. Because the preview shows a real order's number and amount, it needs
+ * manage_woocommerce as well as the settings capability. The email is marked as a test and its links go to the
+ * My Account page, so no order key is sent. Each test is written to the email log with the code "test"; the log's
  * has_sent() ignores those rows, so a test never counts as the real send.
  */
 final class TestEmailHandler implements Registrable {
 
 	const ACTION = 'wcspr_test_email';
+
+	/**
+	 * WooCommerce capability that also gates the test email.
+	 */
+	const WC_CAP = 'manage_woocommerce';
 
 	/**
 	 * Notice codes this handler redirects with. The emails tab shows a message for each one.
@@ -122,9 +129,17 @@ final class TestEmailHandler implements Registrable {
 	public function handle(): void {
 		check_admin_referer( self::ACTION );
 		$this->guard->require_cap( Capabilities::SETTINGS );
+		$this->guard->require_cap( self::WC_CAP );
 
-		$template = Request::enum( $_POST, 'template', FollowUpScheduler::TEMPLATES, FollowUpScheduler::TEMPLATES[0] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Verified by check_admin_referer() above.
+		$template = Request::enum( $_POST, 'template', FollowUpScheduler::TEMPLATES, '' ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Verified by check_admin_referer() above.
 		$user     = wp_get_current_user();
+
+		if ( '' === $template ) {
+			$this->logger->warning( 'A test email request named an unknown template.', array( 'user_id' => (int) $user->ID ) );
+			$this->finish( 'test_failed' );
+
+			return;
+		}
 
 		if ( ! $this->limiter->allow( 'test_email', (int) $user->ID, 5, 600 ) ) {
 			$this->finish( 'test_rate_limited' );
@@ -162,7 +177,7 @@ final class TestEmailHandler implements Registrable {
 				return 'test_failed';
 			}
 
-			$sent = $email->trigger( $order, $subscription, $to );
+			$sent = $email->trigger_test( $order, $subscription, $to );
 			$this->log->record( $event_id, $template, $sent ? EmailLogRepository::STATUS_SENT : EmailLogRepository::STATUS_FAILED, EmailLogRepository::CODE_TEST );
 
 			return $sent ? 'test_sent' : 'test_failed';

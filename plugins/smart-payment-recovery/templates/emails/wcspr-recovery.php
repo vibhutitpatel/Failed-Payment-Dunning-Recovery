@@ -5,7 +5,7 @@
  * Theme override: copy to yourtheme/woocommerce/emails/wcspr-recovery.php.
  *
  * Variables (set by RecoveryEmail): $email_heading, $order, $subscription, $pay_url, $update_payment_url,
- * $amount_html, $additional_content, $template_key, $sent_to_admin, $plain_text, $email.
+ * $amount_html, $additional_content, $template_key, $is_test, $sent_to_admin, $plain_text, $email.
  *
  * The header and footer actions are WooCommerce's: WC_Emails::email_header() and email_footer() load
  * emails/email-header.php and emails/email-footer.php.
@@ -31,6 +31,10 @@ $wcspr_extra      = isset( $additional_content ) ? (string) $additional_content 
  */
 do_action( 'woocommerce_email_header', $email_heading, $email ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WooCommerce core hook.
 ?>
+
+<?php if ( ! empty( $is_test ) ) : ?>
+	<p><strong><?php echo esc_html__( 'This is a test email. Links point to the My Account page.', 'smart-payment-recovery' ); ?></strong></p>
+<?php endif; ?>
 
 <?php if ( 'final' === $template_key ) : ?>
 	<p><?php echo esc_html__( 'This is a final reminder that a payment for your order is still outstanding.', 'smart-payment-recovery' ); ?></p>

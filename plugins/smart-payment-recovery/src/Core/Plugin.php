@@ -22,6 +22,7 @@ use SmartPaymentRecovery\Detection\EventFactory;
 use SmartPaymentRecovery\Detection\WcsListener;
 use SmartPaymentRecovery\Email\EmailDispatcher;
 use SmartPaymentRecovery\Email\EmailRegistrar;
+use SmartPaymentRecovery\Email\SendLock;
 use SmartPaymentRecovery\Email\TestEmailHandler;
 use SmartPaymentRecovery\Logging\FallbackLogger;
 use SmartPaymentRecovery\Logging\Logger;
@@ -233,7 +234,7 @@ final class Plugin {
 
 				$logger = self::logger_from( $container );
 
-				return new EmailDispatcher( $events, $log, new StateCheck( $logger ), $logger, array( EmailRegistrar::class, 'find' ) );
+				return new EmailDispatcher( $events, $log, new StateCheck( $logger ), $logger, array( EmailRegistrar::class, 'find' ), new SendLock( self::database(), $logger ) );
 			},
 			'email.test'          => static function ( Container $container ) {
 				$events = $container->get( 'event.repository' );
