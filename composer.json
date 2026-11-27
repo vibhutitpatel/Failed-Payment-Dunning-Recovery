@@ -37,6 +37,7 @@
 		"lint": "phpcs",
 		"lint:fix": "phpcbf",
 		"analyze": "phpstan analyse --memory-limit=1G",
-		"test": "phpunit"
+		"test": "phpunit",
+		"test:perf": "php -d xdebug.mode=off vendor/bin/phpunit --group performance"
 	}
 }

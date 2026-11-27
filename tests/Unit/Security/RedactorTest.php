@@ -518,16 +518,22 @@ X' ]
 	}
 
 	/**
-	 * One megabyte of digit groups is handled quickly.
+	 * One megabyte of digit groups is capped to the text byte limit.
+	 */
+	public function test_one_megabyte_input_is_capped() {
+		$out = $this->redactor->redact_text( str_repeat( '1 ', 524288 ) );
+		$this->assertLessThanOrEqual( Redactor::MAX_TEXT_BYTES + 20, strlen( $out ) );
+	}
+
+	/**
+	 * One megabyte of digit groups is handled quickly. Wall-clock bound: run with composer test:perf.
 	 *
 	 * @group performance
 	 */
 	public function test_one_megabyte_input_is_fast() {
 		$start = microtime( true );
-		$out   = $this->redactor->redact_text( str_repeat( '1 ', 524288 ) );
-		$time  = microtime( true ) - $start;
-		$this->assertLessThan( 1.0, $time );
-		$this->assertLessThanOrEqual( Redactor::MAX_TEXT_BYTES + 20, strlen( $out ) );
+		$this->redactor->redact_text( str_repeat( '1 ', 524288 ) );
+		$this->assertLessThan( 1.0, microtime( true ) - $start );
 	}
 
 	/**
@@ -616,20 +622,35 @@ X' ]
 	}
 
 	/**
-	 * Thousands of colliding keys return quickly.
+	 * Twenty thousand keys that all redact to the same text.
 	 *
-	 * @group performance
+	 * @return array<string, int>
 	 */
-	public function test_many_colliding_keys_are_fast() {
+	private function colliding_keys(): array {
 		$ctx = array();
 		for ( $i = 0; $i < 20000; $i++ ) {
 			$ctx[ 'Bearer x' . $i ] = $i;
 		}
+		return $ctx;
+	}
+
+	/**
+	 * Thousands of colliding keys are capped at the per-array entry limit.
+	 */
+	public function test_many_colliding_keys_are_capped() {
+		$this->assertCount( Redactor::MAX_ENTRIES + 1, $this->redactor->redact_context( $this->colliding_keys() ) );
+	}
+
+	/**
+	 * Thousands of colliding keys return quickly. Wall-clock bound: run with composer test:perf.
+	 *
+	 * @group performance
+	 */
+	public function test_many_colliding_keys_are_fast() {
+		$ctx   = $this->colliding_keys();
 		$start = microtime( true );
-		$out   = $this->redactor->redact_context( $ctx );
-		$time  = microtime( true ) - $start;
-		$this->assertLessThan( 1.0, $time );
-		$this->assertCount( Redactor::MAX_ENTRIES + 1, $out );
+		$this->redactor->redact_context( $ctx );
+		$this->assertLessThan( 1.0, microtime( true ) - $start );
 	}
 
 	/**
@@ -697,24 +718,38 @@ X' ]
 	}
 
 	/**
-	 * Total work is bounded across all levels: a 1,000 x 1,000 payload returns quickly.
+	 * A 1,000 x 1,000 payload.
 	 *
-	 * @group performance
+	 * @return array<int, array<string, string>>
 	 */
-	public function test_wide_nested_payload_is_fast() {
+	private function wide_nested_payload(): array {
 		$row = array();
 		for ( $j = 0; $j < 1000; $j++ ) {
 			$row[ 'field' . $j ] = 'value 4242 ' . $j;
 		}
-		$ctx = array_fill( 0, 1000, $row );
+		return array_fill( 0, 1000, $row );
+	}
 
-		$start = microtime( true );
-		$out   = $this->redactor->redact_context( $ctx );
-		$time  = microtime( true ) - $start;
+	/**
+	 * Total work is bounded across all levels: a 1,000 x 1,000 payload is cut at the total entry cap.
+	 */
+	public function test_wide_nested_payload_is_capped() {
+		$out = $this->redactor->redact_context( $this->wide_nested_payload() );
 
-		$this->assertLessThan( 2.0, $time );
 		$this->assertLessThanOrEqual( Redactor::MAX_TOTAL_ENTRIES + 10, $this->count_pairs( $out ) );
 		$this->assertSame( '990 more entries', $out['[TRUNCATED]'] );
+	}
+
+	/**
+	 * A 1,000 x 1,000 payload returns quickly. Wall-clock bound: run with composer test:perf.
+	 *
+	 * @group performance
+	 */
+	public function test_wide_nested_payload_is_fast() {
+		$ctx   = $this->wide_nested_payload();
+		$start = microtime( true );
+		$this->redactor->redact_context( $ctx );
+		$this->assertLessThan( 2.0, microtime( true ) - $start );
 	}
 
 	/**
@@ -790,19 +825,24 @@ X' ]
 
 	/**
 	 * Many large digit-heavy strings stay within the byte budget.
+	 */
+	public function test_many_large_strings_stay_within_byte_budget() {
+		$out = $this->redactor->redact_context( array_fill( 0, 160, str_repeat( '1234567890123 ', 4681 ) ) );
+
+		$this->assertCount( 160, $out );
+		$this->assertSame( '[TRUNCATED]', $out[159] );
+	}
+
+	/**
+	 * Many large digit-heavy strings return quickly. Wall-clock bound: run with composer test:perf.
 	 *
 	 * @group performance
 	 */
 	public function test_many_large_strings_are_fast() {
-		$ctx = array_fill( 0, 160, str_repeat( '1234567890123 ', 4681 ) );
-
+		$ctx   = array_fill( 0, 160, str_repeat( '1234567890123 ', 4681 ) );
 		$start = microtime( true );
-		$out   = $this->redactor->redact_context( $ctx );
-		$time  = microtime( true ) - $start;
-
-		$this->assertLessThan( 2.0, $time );
-		$this->assertCount( 160, $out );
-		$this->assertSame( '[TRUNCATED]', $out[159] );
+		$this->redactor->redact_context( $ctx );
+		$this->assertLessThan( 2.0, microtime( true ) - $start );
 	}
 
 	/**
@@ -903,11 +943,11 @@ X' ]
 	}
 
 	/**
-	 * Long digit-heavy keys after the budget is spent stay cheap.
+	 * A spent byte budget followed by nine arrays of 999 long digit-heavy keys.
 	 *
-	 * @group performance
+	 * @return array<int, mixed>
 	 */
-	public function test_many_long_keys_after_budget_are_fast() {
+	private function long_keys_after_budget(): array {
 		$key = str_repeat( '1234567890123 ', 428 );
 		$ctx = array( str_repeat( 'a', Redactor::MAX_CONTEXT_BYTES ) );
 		for ( $i = 0; $i < 9; $i++ ) {
@@ -917,6 +957,33 @@ X' ]
 			}
 			$ctx[] = $sub;
 		}
+		return $ctx;
+	}
+
+	/**
+	 * Long keys seen after the budget is spent are cut to the spent-key cap.
+	 */
+	public function test_many_long_keys_after_budget_are_capped() {
+		$out = $this->redactor->redact_context( $this->long_keys_after_budget() );
+
+		$this->assertCount( 10, $out );
+		$longest = 0;
+		foreach ( array_slice( $out, 1 ) as $sub ) {
+			$this->assertIsArray( $sub );
+			foreach ( array_keys( $sub ) as $key ) {
+				$longest = max( $longest, strlen( (string) $key ) );
+			}
+		}
+		$this->assertLessThanOrEqual( Redactor::SPENT_KEY_BYTES + 20, $longest );
+	}
+
+	/**
+	 * Long digit-heavy keys after the budget is spent stay cheap. Wall-clock bound: run with composer test:perf.
+	 *
+	 * @group performance
+	 */
+	public function test_many_long_keys_after_budget_are_fast() {
+		$ctx   = $this->long_keys_after_budget();
 		$start = microtime( true );
 		$this->redactor->redact_context( $ctx );
 		$this->assertLessThan( 2.0, microtime( true ) - $start );
