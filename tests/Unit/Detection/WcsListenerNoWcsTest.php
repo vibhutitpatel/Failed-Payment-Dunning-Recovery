@@ -7,13 +7,13 @@
 
 namespace SmartPaymentRecovery\Tests\Unit\Detection;
 
-use Mockery;
 use SmartPaymentRecovery\Database\AttemptRepository;
 use SmartPaymentRecovery\Database\AuditRepository;
 use SmartPaymentRecovery\Database\EventRepository;
 use SmartPaymentRecovery\Detection\EventFactory;
 use SmartPaymentRecovery\Detection\WcsListener;
 use SmartPaymentRecovery\Security\Redactor;
+use SmartPaymentRecovery\Tests\Unit\Support\InMemoryRecoveryDb;
 use SmartPaymentRecovery\Tests\Unit\Support\RecordingLogger;
 use SmartPaymentRecovery\Tests\Unit\TestCase;
 
@@ -29,17 +29,22 @@ class WcsListenerNoWcsTest extends TestCase {
 	 * Without the WCS functions at fire time, handlers do nothing and log nothing.
 	 */
 	public function test_handlers_noop_without_wcs_functions() {
-		$events   = Mockery::mock( EventRepository::class );
+		$db       = new InMemoryRecoveryDb();
 		$logger   = new RecordingLogger();
-		$listener = new WcsListener( $events, Mockery::mock( AttemptRepository::class ), Mockery::mock( AuditRepository::class ), new EventFactory( new Redactor() ), $logger );
-
-		$events->shouldNotReceive( 'insert_or_get' );
-		$events->shouldNotReceive( 'find_by_renewal_order' );
+		$redactor = new Redactor();
+		$listener = new WcsListener(
+			new EventRepository( $db->db(), $logger ),
+			new AttemptRepository( $db->db(), $logger ),
+			new AuditRepository( $db->db(), $logger, $redactor ),
+			new EventFactory( $redactor ),
+			$logger
+		);
 
 		$listener->on_renewal_failed( new \stdClass(), new \stdClass() );
 		$listener->on_renewal_complete( new \stdClass(), new \stdClass() );
 
 		$this->assertFalse( function_exists( 'wcs_order_contains_renewal' ) );
+		$this->assertSame( array(), $db->recorder->executed, 'No query ran.' );
 		$this->assertSame( array(), $logger->entries );
 	}
 }

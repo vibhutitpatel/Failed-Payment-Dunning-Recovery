@@ -12,7 +12,7 @@ namespace SmartPaymentRecovery\Database;
 /**
  * Records and lists payment attempts for an event.
  */
-class AttemptRepository extends AbstractRepository {
+final class AttemptRepository extends AbstractRepository {
 
 	/**
 	 * MySQL error numbers worth retrying: duplicate key, deadlock, lock wait timeout.

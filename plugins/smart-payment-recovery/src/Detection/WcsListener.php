@@ -100,16 +100,20 @@ final class WcsListener implements Registrable {
 	 * hook carries no unique attempt id, so a duplicate fire for the same failure cannot be told apart from a real
 	 * repeat failure, and both count as an attempt.
 	 *
+	 * A repeat failure first claims the event with a conditional update (open to retrying). If that changes no row,
+	 * the event is read again: a closed event (for example recovered by a concurrent complete hook) records nothing
+	 * and fires nothing; an event that is still open (a same-second no-op on a retrying row) counts as an attempt.
+	 *
 	 * @param \WC_Order $subscription The subscription (a WC_Subscription).
 	 * @param \WC_Order $last_order   The failed renewal order.
 	 * @return void
 	 */
 	public function on_renewal_failed( $subscription, $last_order ): void {
-		if ( ! $this->applies( $subscription, $last_order ) ) {
-			return;
-		}
-
 		try {
+			if ( ! $this->applies( $subscription, $last_order ) ) {
+				return;
+			}
+
 			$result = $this->events->insert_or_get( $this->factory->from_renewal( $subscription, $last_order ) );
 			$id     = (int) $result['id'];
 
@@ -120,8 +124,8 @@ final class WcsListener implements Registrable {
 			$order_id = (int) $last_order->get_id();
 
 			if ( $result['created'] ) {
-				$this->attempts->record( $id, self::SOURCE, $order_id, 'failed' );
-				$this->audit->record( 0, 'auto_detected', 'event', $id, array( 'renewal_order_id' => $order_id ) );
+				$this->record_attempt( $id, $order_id, 'failed' );
+				$this->record_audit( 'auto_detected', $id, array( 'renewal_order_id' => $order_id ) );
 
 				/**
 				 * Fires after a failed renewal is recorded.
@@ -136,24 +140,28 @@ final class WcsListener implements Registrable {
 				return;
 			}
 
-			$event = $this->events->find( $id );
+			$claimed = $this->events->update_status( $id, EventStatus::open(), EventStatus::RETRYING );
 
-			if ( null === $event || ! in_array( (string) $event['status'], EventStatus::open(), true ) ) {
-				$this->logger->info(
-					'A renewal failed again for an event that is already closed; nothing changed.',
-					array(
-						'event_id' => $id,
-						'status'   => null === $event ? 'missing' : (string) $event['status'],
-					)
-				);
+			if ( ! $claimed ) {
+				$event = $this->events->find( $id );
 
-				return;
+				if ( null === $event || ! in_array( (string) $event['status'], EventStatus::open(), true ) ) {
+					$this->logger->info(
+						'A renewal failed again for an event that is already closed; nothing changed.',
+						array(
+							'event_id' => $id,
+							'status'   => null === $event ? 'missing' : (string) $event['status'],
+						)
+					);
+
+					return;
+				}
 			}
 
-			$this->attempts->record( $id, self::SOURCE, $order_id, 'failed' );
+			$this->record_attempt( $id, $order_id, 'failed' );
 
-			if ( $this->events->update_status( $id, EventStatus::open(), EventStatus::RETRYING ) ) {
-				$this->audit->record( 0, 'auto_retrying', 'event', $id, array( 'renewal_order_id' => $order_id ) );
+			if ( $claimed ) {
+				$this->record_audit( 'auto_retrying', $id, array( 'renewal_order_id' => $order_id ) );
 			}
 
 			/**
@@ -176,16 +184,19 @@ final class WcsListener implements Registrable {
 	 * An event that is unrecovered when the payment completes later is still marked recovered, because WCS
 	 * confirmed payment. Cancelled and manually resolved events are left alone.
 	 *
+	 * Once the status change is committed, wcspr_event_recovered always fires, even if the attempt or audit write
+	 * fails, because follow-up emails are cancelled from that action.
+	 *
 	 * @param \WC_Order $subscription The subscription (a WC_Subscription).
 	 * @param \WC_Order $last_order   The renewal order that was paid.
 	 * @return void
 	 */
 	public function on_renewal_complete( $subscription, $last_order ): void {
-		if ( ! $this->applies( $subscription, $last_order ) ) {
-			return;
-		}
-
 		try {
+			if ( ! $this->applies( $subscription, $last_order ) ) {
+				return;
+			}
+
 			$order_id = (int) $last_order->get_id();
 			$event    = $this->events->find_by_renewal_order( $order_id );
 
@@ -214,11 +225,9 @@ final class WcsListener implements Registrable {
 				return; // Already recovered, or another request won the race.
 			}
 
-			$this->attempts->record( $id, self::SOURCE, $order_id, 'paid' );
-			$this->audit->record(
-				0,
+			$this->record_attempt( $id, $order_id, 'paid' );
+			$this->record_audit(
 				'auto_recovered',
-				'event',
 				$id,
 				array(
 					'renewal_order_id' => $order_id,
@@ -236,6 +245,62 @@ final class WcsListener implements Registrable {
 			do_action( 'wcspr_event_recovered', $id );
 		} catch ( \Throwable $e ) {
 			$this->log_failure( 'Could not record a recovered renewal.', $e, $last_order );
+		}
+	}
+
+	/**
+	 * Record an attempt. A failure is logged and never stops the caller from firing its action.
+	 *
+	 * @param int    $event_id Event id.
+	 * @param int    $order_id Renewal order id.
+	 * @param string $result   Attempt result.
+	 * @return void
+	 */
+	private function record_attempt( int $event_id, int $order_id, string $result ): void {
+		try {
+			if ( $this->attempts->record( $event_id, self::SOURCE, $order_id, $result ) <= 0 ) {
+				$this->logger->error(
+					'A payment attempt was not recorded.',
+					array(
+						'event_id' => $event_id,
+						'result'   => $result,
+					)
+				);
+			}
+		} catch ( \Throwable $e ) {
+			$this->logger->error(
+				'A payment attempt was not recorded.',
+				array(
+					'event_id'  => $event_id,
+					'result'    => $result,
+					'exception' => get_class( $e ),
+					'error'     => $e->getMessage(),
+				)
+			);
+		}
+	}
+
+	/**
+	 * Write an audit row for an automatic change. A failure is logged and never stops the caller.
+	 *
+	 * @param string       $action   Action code.
+	 * @param int          $event_id Event id.
+	 * @param array<mixed> $context  Context.
+	 * @return void
+	 */
+	private function record_audit( string $action, int $event_id, array $context ): void {
+		try {
+			$this->audit->record( 0, $action, 'event', $event_id, $context );
+		} catch ( \Throwable $e ) {
+			$this->logger->error(
+				'An audit entry was not recorded.',
+				array(
+					'event_id'  => $event_id,
+					'action'    => $action,
+					'exception' => get_class( $e ),
+					'error'     => $e->getMessage(),
+				)
+			);
 		}
 	}
 

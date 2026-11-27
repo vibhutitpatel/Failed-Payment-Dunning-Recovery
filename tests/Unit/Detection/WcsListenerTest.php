@@ -1,6 +1,6 @@
 <?php
 /**
- * WcsListener tests.
+ * WcsListener tests, over the real repositories and an in-memory database.
  *
  * @package SmartPaymentRecovery
  */
@@ -16,36 +16,23 @@ use SmartPaymentRecovery\Detection\EventFactory;
 use SmartPaymentRecovery\Detection\WcsListener;
 use SmartPaymentRecovery\Recovery\EventStatus;
 use SmartPaymentRecovery\Security\Redactor;
+use SmartPaymentRecovery\Tests\Unit\Support\InMemoryRecoveryDb;
 use SmartPaymentRecovery\Tests\Unit\Support\RecordingLogger;
 use SmartPaymentRecovery\Tests\Unit\TestCase;
 
 use function Brain\Monkey\Actions\expectDone;
 
 /**
- * Covers detection, repeat failures, recovery and failure isolation.
+ * Covers detection, repeat failures, recovery, ordering and failure isolation.
  */
 class WcsListenerTest extends TestCase {
 
 	/**
-	 * Event repository double.
+	 * In-memory database.
 	 *
-	 * @var \Mockery\MockInterface
+	 * @var InMemoryRecoveryDb
 	 */
-	private $events;
-
-	/**
-	 * Attempt repository double.
-	 *
-	 * @var \Mockery\MockInterface
-	 */
-	private $attempts;
-
-	/**
-	 * Audit repository double.
-	 *
-	 * @var \Mockery\MockInterface
-	 */
-	private $audit;
+	private $db;
 
 	/**
 	 * Logger double.
@@ -76,6 +63,13 @@ class WcsListenerTest extends TestCase {
 	private $recovered = array();
 
 	/**
+	 * Attempt rows present each time wcspr_event_detected fired.
+	 *
+	 * @var int[]
+	 */
+	private $attempts_at_detection = array();
+
+	/**
 	 * Set up.
 	 */
 	protected function set_up() {
@@ -86,6 +80,13 @@ class WcsListenerTest extends TestCase {
 			}
 		);
 		Functions\when( 'sanitize_text_field' )->returnArg();
+		Functions\when( 'wp_unslash' )->returnArg();
+		Functions\when( 'wp_salt' )->justReturn( 'test-salt' );
+		Functions\when( 'wp_json_encode' )->alias(
+			static function ( $value ) {
+				return json_encode( $value ); // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode
+			}
+		);
 		Functions\when( 'wc_format_decimal' )->alias(
 			static function ( $value, $decimals ) {
 				return number_format( (float) $value, (int) $decimals, '.', '' );
@@ -93,29 +94,33 @@ class WcsListenerTest extends TestCase {
 		);
 		Functions\when( 'wcs_order_contains_renewal' )->justReturn( true );
 
-		$this->events   = Mockery::mock( EventRepository::class );
-		$this->attempts = Mockery::mock( AttemptRepository::class );
-		$this->audit    = Mockery::mock( AuditRepository::class );
-		$this->logger   = new RecordingLogger();
+		$this->db     = new InMemoryRecoveryDb();
+		$this->logger = new RecordingLogger();
+		$redactor     = new Redactor();
 
 		$this->listener = new WcsListener(
-			$this->events,
-			$this->attempts,
-			$this->audit,
-			new EventFactory( new Redactor() ),
+			new EventRepository( $this->db->db(), $this->logger ),
+			new AttemptRepository( $this->db->db(), $this->logger ),
+			new AuditRepository( $this->db->db(), $this->logger, $redactor ),
+			new EventFactory( $redactor ),
 			$this->logger
 		);
+
+		$this->detected              = array();
+		$this->recovered             = array();
+		$this->attempts_at_detection = array();
 	}
 
 	/**
-	 * Record every wcspr_event_detected call.
+	 * Record every wcspr_event_detected call, with the attempt rows that existed at that moment.
 	 *
 	 * @return void
 	 */
 	private function capture_detected(): void {
 		expectDone( 'wcspr_event_detected' )->whenHappen(
 			function ( $id, $is_new ) {
-				$this->detected[] = array( $id, $is_new );
+				$this->detected[]              = array( $id, $is_new );
+				$this->attempts_at_detection[] = count( $this->db->attempts_for( (int) $id ) );
 			}
 		);
 	}
@@ -153,16 +158,18 @@ class WcsListenerTest extends TestCase {
 	}
 
 	/**
-	 * Event row.
+	 * Put an event for renewal order 22 into the store by firing the failed hook once.
 	 *
-	 * @param string $status Status.
-	 * @return array<string, mixed>
+	 * @param string|null $status Status to force afterwards.
+	 * @return void
 	 */
-	private function row( string $status ): array {
-		return array(
-			'id'     => 5,
-			'status' => $status,
-		);
+	private function seed_event( ?string $status = null ): void {
+		list( $subscription, $order ) = $this->doubles();
+		$this->listener->on_renewal_failed( $subscription, $order );
+
+		if ( null !== $status ) {
+			$this->db->events[1]['status'] = $status;
+		}
 	}
 
 	/**
@@ -179,55 +186,79 @@ class WcsListenerTest extends TestCase {
 	 * First failure.
 	 */
 	public function test_first_failure_creates_event_and_attempt() {
-		list( $subscription, $order ) = $this->doubles();
 		$this->capture_detected();
-
-		$this->events->shouldReceive( 'insert_or_get' )->once()->with(
-			Mockery::on(
-				static function ( $row ) {
-					return 11 === $row['subscription_id'] && 22 === $row['renewal_order_id'] && 'pending' === $row['status'];
-				}
-			)
-		)->andReturn(
-			array(
-				'id'      => 5,
-				'created' => true,
-			)
-		);
-		$this->attempts->shouldReceive( 'record' )->once()->with( 5, 'wcs_retry', 22, 'failed' )->andReturn( 1 );
-		$this->audit->shouldReceive( 'record' )->once()->with( 0, 'auto_detected', 'event', 5, Mockery::type( 'array' ) )->andReturn( true );
+		list( $subscription, $order ) = $this->doubles();
 
 		$this->listener->on_renewal_failed( $subscription, $order );
 
-		$this->assertSame( array( array( 5, true ) ), $this->detected );
+		$this->assertCount( 1, $this->db->events );
+		$this->assertSame( 'pending', $this->db->events[1]['status'] );
+		$this->assertSame( 22, $this->db->events[1]['renewal_order_id'] );
+		$attempts = $this->db->attempts_for( 1 );
+		$this->assertCount( 1, $attempts );
+		$this->assertSame( 'wcs_retry', $attempts[0]['source'] );
+		$this->assertSame( 'failed', $attempts[0]['result'] );
+		$this->assertSame( 'auto_detected', $this->db->audit[0]['action'] );
+		$this->assertSame( 0, $this->db->audit[0]['user_id'] );
+		$this->assertSame( array( array( 1, true ) ), $this->detected );
 	}
 
 	/**
-	 * Second failure for the same renewal order.
+	 * Review Focus 1: two fires give one event, two attempts, is_new true then false, and the attempt exists
+	 * before the action fires.
 	 */
 	public function test_repeat_failure_same_order_increments_attempt_not_event() {
-		list( $subscription, $order ) = $this->doubles();
 		$this->capture_detected();
-
-		$this->events->shouldReceive( 'insert_or_get' )->twice()->andReturn(
-			array(
-				'id'      => 5,
-				'created' => true,
-			),
-			array(
-				'id'      => 5,
-				'created' => false,
-			)
-		);
-		$this->events->shouldReceive( 'find' )->once()->with( 5 )->andReturn( $this->row( EventStatus::PENDING ) );
-		$this->events->shouldReceive( 'update_status' )->once()->with( 5, EventStatus::open(), EventStatus::RETRYING )->andReturn( true );
-		$this->attempts->shouldReceive( 'record' )->twice()->with( 5, 'wcs_retry', 22, 'failed' )->andReturn( 1, 2 );
-		$this->audit->shouldReceive( 'record' )->atLeast()->once()->andReturn( true );
+		list( $subscription, $order ) = $this->doubles();
 
 		$this->listener->on_renewal_failed( $subscription, $order );
 		$this->listener->on_renewal_failed( $subscription, $order );
 
-		$this->assertSame( array( array( 5, true ), array( 5, false ) ), $this->detected );
+		$this->assertCount( 1, $this->db->events );
+		$this->assertSame( 'retrying', $this->db->events[1]['status'] );
+		$this->assertSame( array( 1, 2 ), array_column( $this->db->attempts_for( 1 ), 'attempt_no' ) );
+		$this->assertSame( array( array( 1, true ), array( 1, false ) ), $this->detected );
+		$this->assertSame( array( 1, 2 ), $this->attempts_at_detection, 'Each attempt is stored before its action fires.' );
+	}
+
+	/**
+	 * A concurrent complete hook recovers the event between our read and our claim.
+	 */
+	public function test_repeat_failure_after_concurrent_recovery_records_nothing() {
+		list( $subscription, $order ) = $this->doubles();
+		$this->seed_event();
+		$this->db->before = function ( $sql, $db ) {
+			if ( 0 === strpos( $sql, 'UPDATE' ) ) {
+				$db->events[1]['status'] = EventStatus::RECOVERED;
+			}
+		};
+		expectDone( 'wcspr_event_detected' )->never();
+
+		$this->listener->on_renewal_failed( $subscription, $order );
+
+		$this->assertSame( 'recovered', $this->db->events[1]['status'] );
+		$this->assertCount( 1, $this->db->attempts_for( 1 ), 'No second attempt after recovery.' );
+		$this->assertCount( 1, $this->logger->at( 'info' ) );
+	}
+
+	/**
+	 * A repeat failure in the same second as the last update changes no row but still counts.
+	 */
+	public function test_repeat_failure_same_second_still_counts() {
+		list( $subscription, $order ) = $this->doubles();
+		$this->seed_event( EventStatus::RETRYING );
+		$this->capture_detected();
+		// Make the stored row identical to what the UPDATE writes, so MySQL would report zero changed rows.
+		$this->db->before = function ( $sql, $db ) {
+			if ( 0 === strpos( $sql, 'UPDATE' ) && 1 === preg_match( "/updated_at = '([^']*)'/", $sql, $m ) ) {
+				$db->events[1]['updated_at'] = $m[1];
+			}
+		};
+
+		$this->listener->on_renewal_failed( $subscription, $order );
+
+		$this->assertCount( 2, $this->db->attempts_for( 1 ) );
+		$this->assertSame( array( array( 1, false ) ), $this->detected );
 	}
 
 	/**
@@ -235,23 +266,32 @@ class WcsListenerTest extends TestCase {
 	 */
 	public function test_failure_on_final_event_is_ignored() {
 		list( $subscription, $order ) = $this->doubles();
+		$this->seed_event( EventStatus::RECOVERED );
 		expectDone( 'wcspr_event_detected' )->never();
-
-		$this->events->shouldReceive( 'insert_or_get' )->once()->andReturn(
-			array(
-				'id'      => 5,
-				'created' => false,
-			)
-		);
-		$this->events->shouldReceive( 'find' )->once()->with( 5 )->andReturn( $this->row( EventStatus::RECOVERED ) );
-		$this->events->shouldNotReceive( 'update_status' );
-		$this->attempts->shouldNotReceive( 'record' );
-		$this->audit->shouldNotReceive( 'record' );
 
 		$this->listener->on_renewal_failed( $subscription, $order );
 
-		$this->assertSame( array(), $this->detected );
+		$this->assertSame( 'recovered', $this->db->events[1]['status'] );
+		$this->assertCount( 1, $this->db->attempts_for( 1 ) );
 		$this->assertCount( 1, $this->logger->at( 'info' ) );
+	}
+
+	/**
+	 * A failed attempt write is logged, and the detection action still fires.
+	 */
+	public function test_failed_attempt_write_logs_error_and_still_fires() {
+		$this->capture_detected();
+		list( $subscription, $order ) = $this->doubles();
+		$this->db->before             = function ( $sql ) {
+			if ( 0 === strpos( $sql, 'INSERT INTO' ) ) {
+				throw new \RuntimeException( 'attempt table down' );
+			}
+		};
+
+		$this->listener->on_renewal_failed( $subscription, $order );
+
+		$this->assertSame( array( array( 1, true ) ), $this->detected );
+		$this->assertNotEmpty( $this->logger->at( 'error' ) );
 	}
 
 	/**
@@ -259,42 +299,77 @@ class WcsListenerTest extends TestCase {
 	 */
 	public function test_insert_failure_returns_quietly() {
 		list( $subscription, $order ) = $this->doubles();
-		expectDone( 'wcspr_event_detected' )->never();
+		$this->db->recorder->on(
+			'query',
+			function () {
+				$this->db->db()->last_error = 'down';
 
-		$this->events->shouldReceive( 'insert_or_get' )->once()->andReturn(
-			array(
-				'id'      => 0,
-				'created' => false,
-			)
+				return false;
+			}
 		);
-		$this->attempts->shouldNotReceive( 'record' );
+		expectDone( 'wcspr_event_detected' )->never();
 
 		$this->listener->on_renewal_failed( $subscription, $order );
 
-		$this->assertSame( array(), $this->detected );
-		$this->assertSame( array(), $this->logger->entries );
+		$this->assertSame( array(), $this->db->attempts );
+		$this->assertCount( 1, $this->logger->at( 'error' ) );
 	}
 
 	/**
 	 * Recovery fires once even if the complete hook runs twice.
 	 */
 	public function test_complete_marks_recovered_once() {
-		list( $subscription, $order ) = $this->doubles();
 		$this->capture_recovered();
-
-		$this->events->shouldReceive( 'find_by_renewal_order' )->twice()->with( 22 )->andReturn( $this->row( EventStatus::PENDING ) );
-		$this->events->shouldReceive( 'update_status' )->twice()->with(
-			5,
-			array( EventStatus::PENDING, EventStatus::RETRYING, EventStatus::UNRECOVERED ),
-			EventStatus::RECOVERED
-		)->andReturn( true, false );
-		$this->attempts->shouldReceive( 'record' )->once()->with( 5, 'wcs_retry', 22, 'paid' )->andReturn( 2 );
-		$this->audit->shouldReceive( 'record' )->once()->with( 0, 'auto_recovered', 'event', 5, Mockery::type( 'array' ) )->andReturn( true );
+		list( $subscription, $order ) = $this->doubles();
+		$this->seed_event();
 
 		$this->listener->on_renewal_complete( $subscription, $order );
 		$this->listener->on_renewal_complete( $subscription, $order );
 
-		$this->assertSame( array( 5 ), $this->recovered );
+		$this->assertSame( 'recovered', $this->db->events[1]['status'] );
+		$this->assertNotEmpty( $this->db->events[1]['recovered_at'] );
+		$this->assertSame( array( 'failed', 'paid' ), array_column( $this->db->attempts_for( 1 ), 'result' ) );
+		$this->assertSame( array( 1 ), $this->recovered );
+	}
+
+	/**
+	 * An unrecovered event is still recovered when WCS confirms payment.
+	 */
+	public function test_complete_recovers_an_unrecovered_event() {
+		$this->capture_recovered();
+		list( $subscription, $order ) = $this->doubles();
+		$this->seed_event( EventStatus::UNRECOVERED );
+
+		$this->listener->on_renewal_complete( $subscription, $order );
+
+		$this->assertSame( 'recovered', $this->db->events[1]['status'] );
+		$this->assertSame( array( 1 ), $this->recovered );
+	}
+
+	/**
+	 * Attempt and audit failures after the status change must not swallow the recovered action.
+	 */
+	public function test_recovered_action_fires_even_if_attempt_and_audit_fail() {
+		$this->capture_recovered();
+		list( $subscription, $order ) = $this->doubles();
+		$this->seed_event();
+		$this->db->before = function ( $sql ) {
+			if ( 0 === strpos( $sql, 'INSERT INTO' ) ) {
+				throw new \RuntimeException( 'attempt table down' );
+			}
+		};
+		$this->db->recorder->on(
+			'insert',
+			static function () {
+				throw new \RuntimeException( 'audit table down' );
+			}
+		);
+
+		$this->listener->on_renewal_complete( $subscription, $order );
+
+		$this->assertSame( 'recovered', $this->db->events[1]['status'] );
+		$this->assertSame( array( 1 ), $this->recovered );
+		$this->assertGreaterThanOrEqual( 2, count( $this->logger->at( 'error' ) ) );
 	}
 
 	/**
@@ -304,13 +379,10 @@ class WcsListenerTest extends TestCase {
 		list( $subscription, $order ) = $this->doubles();
 		expectDone( 'wcspr_event_recovered' )->never();
 
-		$this->events->shouldReceive( 'find_by_renewal_order' )->once()->with( 22 )->andReturn( null );
-		$this->events->shouldNotReceive( 'update_status' );
-		$this->attempts->shouldNotReceive( 'record' );
-
 		$this->listener->on_renewal_complete( $subscription, $order );
 
-		$this->assertSame( array(), $this->recovered );
+		$this->assertSame( array(), $this->db->events );
+		$this->assertSame( array(), $this->db->attempts );
 	}
 
 	/**
@@ -318,18 +390,14 @@ class WcsListenerTest extends TestCase {
 	 */
 	public function test_complete_leaves_cancelled_and_manual_events() {
 		list( $subscription, $order ) = $this->doubles();
+		$this->seed_event( EventStatus::CANCELLED );
 		expectDone( 'wcspr_event_recovered' )->never();
 
-		$this->events->shouldReceive( 'find_by_renewal_order' )->twice()->andReturn(
-			$this->row( EventStatus::CANCELLED ),
-			$this->row( EventStatus::MANUALLY_RESOLVED )
-		);
-		$this->events->shouldNotReceive( 'update_status' );
-
 		$this->listener->on_renewal_complete( $subscription, $order );
+		$this->db->events[1]['status'] = EventStatus::MANUALLY_RESOLVED;
 		$this->listener->on_renewal_complete( $subscription, $order );
 
-		$this->assertSame( array(), $this->recovered );
+		$this->assertSame( 'manually_resolved', $this->db->events[1]['status'] );
 		$this->assertCount( 2, $this->logger->at( 'info' ) );
 	}
 
@@ -338,15 +406,31 @@ class WcsListenerTest extends TestCase {
 	 */
 	public function test_handler_exception_logged_not_thrown() {
 		list( $subscription, $order ) = $this->doubles();
-		expectDone( 'wcspr_event_detected' )->never();
-		expectDone( 'wcspr_event_recovered' )->never();
-
-		$this->events->shouldReceive( 'insert_or_get' )->once()->andThrow( new \RuntimeException( 'boom' ) );
-		$this->events->shouldReceive( 'find_by_renewal_order' )->once()->andThrow( new \RuntimeException( 'boom' ) );
+		$this->db->before             = static function () {
+			throw new \RuntimeException( 'boom' );
+		};
 
 		$this->listener->on_renewal_failed( $subscription, $order );
 		$this->listener->on_renewal_complete( $subscription, $order );
 
 		$this->assertCount( 2, $this->logger->at( 'error' ) );
+	}
+
+	/**
+	 * A throw from the WCS helper itself is caught too.
+	 */
+	public function test_wcs_helper_exception_logged_not_thrown() {
+		list( $subscription, $order ) = $this->doubles();
+		Functions\when( 'wcs_order_contains_renewal' )->alias(
+			static function () {
+				throw new \RuntimeException( 'wcs broke' );
+			}
+		);
+
+		$this->listener->on_renewal_failed( $subscription, $order );
+		$this->listener->on_renewal_complete( $subscription, $order );
+
+		$this->assertCount( 2, $this->logger->at( 'error' ) );
+		$this->assertSame( array(), $this->db->events );
 	}
 }

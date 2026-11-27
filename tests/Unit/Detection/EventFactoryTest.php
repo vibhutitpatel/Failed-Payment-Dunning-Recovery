@@ -108,7 +108,42 @@ class EventFactoryTest extends TestCase {
 		$this->assertSame( 64, strlen( $row['failure_code'] ) );
 		$this->assertStringStartsWith( 'card_declined', $row['failure_code'] );
 		$this->assertStringNotContainsString( 'sk_live_abcdef1234567890', $row['failure_message'] );
-		$this->assertLessThanOrEqual( 255 + 64, strlen( $row['failure_message'] ) );
+	}
+
+	/**
+	 * A secret that starts before character 255 and ends after it is still redacted.
+	 */
+	public function test_secret_straddling_255_is_redacted() {
+		Filters\expectApplied( 'wcspr_failure_reason' )->once()->andReturn(
+			array(
+				'code'    => 'x',
+				'message' => str_repeat( 'a', 250 ) . 'sk_live_abcdefghij0123456789 tail',
+			)
+		);
+		list( $subscription, $order ) = $this->doubles();
+
+		$row = ( new EventFactory( new Redactor() ) )->from_renewal( $subscription, $order );
+
+		$this->assertStringNotContainsString( 'sk_live_', $row['failure_message'] );
+		$this->assertStringNotContainsString( 'sk_', $row['failure_message'], 'No fragment of the secret may survive.' );
+		$this->assertStringNotContainsString( 'abcdefghij', $row['failure_message'] );
+	}
+
+	/**
+	 * The stored message never exceeds 255 characters.
+	 */
+	public function test_message_capped_at_255() {
+		Filters\expectApplied( 'wcspr_failure_reason' )->once()->andReturn(
+			array(
+				'code'    => 'x',
+				'message' => str_repeat( 'y', 400 ),
+			)
+		);
+		list( $subscription, $order ) = $this->doubles();
+
+		$row = ( new EventFactory( new Redactor() ) )->from_renewal( $subscription, $order );
+
+		$this->assertSame( 255, mb_strlen( $row['failure_message'], 'UTF-8' ) );
 	}
 
 	/**

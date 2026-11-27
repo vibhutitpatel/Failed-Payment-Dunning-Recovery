@@ -14,7 +14,7 @@ use SmartPaymentRecovery\Recovery\EventStatus;
 /**
  * Reads and writes recovery events.
  */
-class EventRepository extends AbstractRepository {
+final class EventRepository extends AbstractRepository {
 
 	/**
 	 * Maximum rows per admin page.

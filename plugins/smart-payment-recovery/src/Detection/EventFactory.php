@@ -81,7 +81,7 @@ final class EventFactory {
 			'amount'           => (string) wc_format_decimal( $order->get_total(), 4 ),
 			'currency'         => $currency,
 			'failure_code'     => substr( sanitize_key( $code ), 0, 64 ),
-			'failure_message'  => $this->redactor->redact_text( mb_substr( sanitize_text_field( $message ), 0, 255, 'UTF-8' ) ),
+			'failure_message'  => mb_substr( $this->redactor->redact_text( sanitize_text_field( $message ) ), 0, 255, 'UTF-8' ),
 			'status'           => EventStatus::PENDING,
 			'detected_at'      => $now,
 			'updated_at'       => $now,

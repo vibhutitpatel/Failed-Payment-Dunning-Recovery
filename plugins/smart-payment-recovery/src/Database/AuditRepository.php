@@ -15,7 +15,7 @@ use SmartPaymentRecovery\Security\Redactor;
 /**
  * Records and lists admin actions. Context is redacted before it is stored, and the IP is stored only as a salted hash.
  */
-class AuditRepository extends AbstractRepository {
+final class AuditRepository extends AbstractRepository {
 
 	/**
 	 * Maximum rows any read returns.
