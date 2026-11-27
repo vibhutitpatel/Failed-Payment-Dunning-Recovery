@@ -5,6 +5,8 @@
  * @package SmartPaymentRecovery
  */
 
+defined( 'ABSPATH' ) || exit;
+
 // Registers the loader; class files live under src/ only.
 
 spl_autoload_register(

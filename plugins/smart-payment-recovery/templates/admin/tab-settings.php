@@ -7,6 +7,8 @@
  * @package SmartPaymentRecovery
  */
 
+defined( 'ABSPATH' ) || exit;
+
 use SmartPaymentRecovery\Admin\Settings;
 
 if ( ! isset( $args ) || ! is_array( $args ) ) {

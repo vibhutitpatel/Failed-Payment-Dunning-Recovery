@@ -7,6 +7,8 @@
  * @package SmartPaymentRecovery
  */
 
+defined( 'ABSPATH' ) || exit;
+
 if ( ! isset( $args ) || ! is_array( $args ) || ! is_object( $args['table'] ) ) {
 	return;
 }

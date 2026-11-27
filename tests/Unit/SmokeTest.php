@@ -17,7 +17,7 @@ class SmokeTest extends TestCase {
 	 */
 	public function test_harness_runs() {
 		$this->assertTrue( true );
-		$this->assertFalse( defined( 'ABSPATH' ) );
+		$this->assertFalse( class_exists( 'WP_Query', false ) );
 		$this->assertSame( 'Hello', __( 'Hello', 'smart-payment-recovery' ) );
 	}
 }

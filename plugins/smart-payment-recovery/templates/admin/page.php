@@ -9,6 +9,8 @@
  * @var array{tab: string, nav: array<int, array{label: string, url: string, active: bool}>, template: string, notices: string[], table: ?object} $args
  */
 
+defined( 'ABSPATH' ) || exit;
+
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Template variables live in the including method scope.
 
 if ( ! isset( $args ) || ! is_array( $args ) ) {

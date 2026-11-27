@@ -7,6 +7,8 @@
  * @package SmartPaymentRecovery
  */
 
+defined( 'ABSPATH' ) || exit;
+
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Template variables live in the including method scope.
 
 if ( ! isset( $args ) || ! is_array( $args ) ) {
