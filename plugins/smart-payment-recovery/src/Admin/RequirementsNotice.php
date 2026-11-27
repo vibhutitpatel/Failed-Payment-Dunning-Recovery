@@ -7,12 +7,13 @@
 
 namespace SmartPaymentRecovery\Admin;
 
+use SmartPaymentRecovery\Core\Registrable;
 use SmartPaymentRecovery\Core\Requirements;
 
 /**
  * Shows requirement failures to administrators.
  */
-final class RequirementsNotice {
+final class RequirementsNotice implements Registrable {
 
 	/**
 	 * Requirements gate.

@@ -41,14 +41,14 @@ add_action(
 	static function () {
 		$requirements = new \SmartPaymentRecovery\Core\Requirements( new \SmartPaymentRecovery\Core\WpEnvironment() );
 
-		// Always registered: it shows hard failures and soft warnings such as missing Subscriptions.
-		( new \SmartPaymentRecovery\Admin\RequirementsNotice( $requirements ) )->register();
-
 		if ( ! $requirements->can_boot() ) {
+			// Still explain why the plugin did not start. Plugin is not booted on this path.
+			( new \SmartPaymentRecovery\Admin\RequirementsNotice( $requirements ) )->register();
 			return;
 		}
 
-		// Task 3 boots the Plugin class here.
+		// Boot registers the notice as a service, so soft warnings such as missing Subscriptions still show.
+		\SmartPaymentRecovery\Core\Plugin::instance()->boot( $requirements );
 	},
 	20
 );
