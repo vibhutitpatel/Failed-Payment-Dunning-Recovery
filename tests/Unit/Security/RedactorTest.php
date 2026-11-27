@@ -427,7 +427,7 @@ final class RedactorTest extends TestCase {
 	 * Seeded fuzz: test cards behind random short-group prefixes never survive.
 	 */
 	public function test_fuzz_prefixed_cards_never_leak() {
-		$cards = array(
+		$cards      = array(
 			'4242424242424242',
 			'4000056655665556',
 			'5555555555554444',
@@ -438,6 +438,15 @@ final class RedactorTest extends TestCase {
 			'3056930009020004',
 			'4222222222222',
 		);
+		$separators = array(
+			' ',
+			'-',
+			'  ',
+			"\n",
+			"\r\n",
+			"\t",
+			'   ',
+		);
 		mt_srand( 12345 );
 		$leaks = 0;
 		for ( $i = 0; $i < 2000; $i++ ) {
@@ -446,9 +455,9 @@ final class RedactorTest extends TestCase {
 			$groups = mt_rand( 1, 3 );
 			for ( $g = 0; $g < $groups; $g++ ) {
 				$text .= str_pad( (string) mt_rand( 0, 9999 ), mt_rand( 1, 4 ), '0', STR_PAD_LEFT );
-				$text .= 0 === mt_rand( 0, 1 ) ? ' ' : '-';
+				$text .= $separators[ mt_rand( 0, count( $separators ) - 1 ) ];
 			}
-			$text .= 0 === mt_rand( 0, 1 ) ? $card : trim( chunk_split( $card, 4, ' ' ) );
+			$text .= 0 === mt_rand( 0, 1 ) ? $card : implode( $separators[ mt_rand( 0, count( $separators ) - 1 ) ], str_split( $card, 4 ) );
 			if ( $this->has_luhn_run( $this->redactor->redact_text( $text ) ) ) {
 				++$leaks;
 			}
@@ -519,5 +528,107 @@ X' ]
 		$time  = microtime( true ) - $start;
 		$this->assertLessThan( 1.0, $time );
 		$this->assertLessThanOrEqual( Redactor::MAX_TEXT_BYTES + 20, strlen( $out ) );
+	}
+
+	/**
+	 * Cards separated by whitespace or control characters are redacted anywhere in the text.
+	 *
+	 * @dataProvider whitespace_separators
+	 *
+	 * @param string $sep Separator.
+	 */
+	public function test_whitespace_separated_cards_are_redacted( $sep ) {
+		$card = implode( $sep, array( '4000', '0566', '5566', '5556' ) );
+		$out  = $this->redactor->redact_text( 'before ' . $card . ' after' );
+		$this->assertSame( 'before [REDACTED_CARD] after', $out );
+	}
+
+	/**
+	 * Provider.
+	 *
+	 * @return array<int, array<int, string>>
+	 */
+	public function whitespace_separators() {
+		return array(
+			array( "\r\n" ),
+			array( "\n" ),
+			array( "\t" ),
+			array( '  ' ),
+			array( '   ' ),
+		);
+	}
+
+	/**
+	 * A control-character separated card straddling the cap leaves no Luhn run.
+	 *
+	 * @dataProvider cap_separators
+	 *
+	 * @param string $sep Separator.
+	 */
+	public function test_control_separated_card_at_the_cap( $sep ) {
+		$card = implode( $sep, array( '4000', '0566', '5566', '5556' ) );
+		for ( $shift = 0; $shift < 25; $shift++ ) {
+			$text = str_repeat( 'a', Redactor::MAX_TEXT_BYTES - $shift ) . $card . ' tail';
+			$out  = $this->redactor->redact_text( $text );
+			$this->assertFalse( $this->has_luhn_run( $out ), 'shift ' . $shift );
+			$this->assertDoesNotMatchRegularExpression( '/\d{5}/', $out, 'shift ' . $shift );
+		}
+	}
+
+	/**
+	 * Provider.
+	 *
+	 * @return array<int, array<int, string>>
+	 */
+	public function cap_separators() {
+		return array(
+			array( "\n" ),
+			array( "\t" ),
+			array( "\r\n" ),
+		);
+	}
+
+	/**
+	 * Entry cap leaves a marker and keeps entries below the cap.
+	 */
+	public function test_context_entry_cap() {
+		$ctx = array();
+		for ( $i = 0; $i < Redactor::MAX_ENTRIES + 5; $i++ ) {
+			$ctx[ 'k' . $i ] = $i;
+		}
+		$out = $this->redactor->redact_context( $ctx );
+		$this->assertCount( Redactor::MAX_ENTRIES + 1, $out );
+		$this->assertSame( '5 more entries', $out['[TRUNCATED]'] );
+		$this->assertSame( 0, $out['k0'] );
+	}
+
+	/**
+	 * Below the cap nothing is dropped, even with many colliding keys.
+	 */
+	public function test_colliding_keys_below_cap_all_survive() {
+		$ctx = array();
+		for ( $i = 0; $i < 500; $i++ ) {
+			$ctx[ 'Bearer x' . $i ] = $i;
+		}
+		$out = $this->redactor->redact_context( $ctx );
+		$this->assertCount( 500, $out );
+		$this->assertSame( range( 0, 499 ), array_values( $out ) );
+	}
+
+	/**
+	 * Thousands of colliding keys return quickly.
+	 *
+	 * @group performance
+	 */
+	public function test_many_colliding_keys_are_fast() {
+		$ctx = array();
+		for ( $i = 0; $i < 20000; $i++ ) {
+			$ctx[ 'Bearer x' . $i ] = $i;
+		}
+		$start = microtime( true );
+		$out   = $this->redactor->redact_context( $ctx );
+		$time  = microtime( true ) - $start;
+		$this->assertLessThan( 1.0, $time );
+		$this->assertCount( Redactor::MAX_ENTRIES + 1, $out );
 	}
 }

@@ -28,9 +28,15 @@ final class Redactor {
 	const MAX_TEXT_BYTES = 65536;
 
 	/**
-	 * Digit spans: digit groups joined by single spaces or dashes (possessive, so linear).
+	 * Digit spans: digit groups joined by 1 to 3 spaces or dashes (possessive, so linear).
+	 * Control characters are turned into spaces before this runs.
 	 */
-	const SPAN_PATTERN = '/(?<!\d)\d++(?:[ -]\d++)*+(?!\d)/';
+	const SPAN_PATTERN = '/(?<!\d)\d++(?:[ -]{1,3}+\d++)*+(?!\d)/';
+
+	/**
+	 * Maximum entries kept per context array; the rest is summarised in one marker entry.
+	 */
+	const MAX_ENTRIES = 1000;
 	/**
 	 * Secret token patterns.
 	 */
@@ -47,8 +53,8 @@ final class Redactor {
 	 * @return string
 	 */
 	public function redact_text( string $text ): string {
-		$text = $this->cap( $text );
 		$text = (string) preg_replace( '/[\x00-\x1F\x7F]/', ' ', $text );
+		$text = $this->cap( $text );
 		$text = (string) preg_replace( self::SECRET_PATTERNS, '[REDACTED_SECRET]', $text );
 
 		return (string) preg_replace_callback(
@@ -94,7 +100,7 @@ final class Redactor {
 	 * @return string
 	 */
 	private function redact_span( string $span ): string {
-		$parts  = preg_split( '/([ -])/', $span, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$parts  = preg_split( '/([ -]{1,3})/', $span, -1, PREG_SPLIT_DELIM_CAPTURE );
 		$parts  = false === $parts ? array( $span ) : $parts;
 		$pa     = array( 0 );
 		$pb     = array( 0 );
@@ -177,8 +183,15 @@ final class Redactor {
 	 * @return array<mixed>
 	 */
 	private function walk( array $data, string $pattern, int $depth ): array {
-		$out = array();
+		$out   = array();
+		$next  = array();
+		$count = 0;
 		foreach ( $data as $key => $value ) {
+			if ( $count >= self::MAX_ENTRIES ) {
+				$out = $this->put( $out, '[TRUNCATED]', ( count( $data ) - self::MAX_ENTRIES ) . ' more entries', $next );
+				break;
+			}
+			++$count;
 			if ( is_string( $key ) && 1 === preg_match( $pattern, $key ) ) {
 				$redacted = '[REDACTED]';
 			} elseif ( is_array( $value ) ) {
@@ -192,7 +205,7 @@ final class Redactor {
 			} else {
 				$redacted = $value;
 			}
-			$out = $this->put( $out, $key, $redacted );
+			$out = $this->put( $out, $key, $redacted, $next );
 		}
 		return $out;
 	}
@@ -203,16 +216,20 @@ final class Redactor {
 	 * @param array<mixed> $out   Output so far.
 	 * @param int|string   $key   Original key.
 	 * @param mixed        $value Redacted value.
+	 * @param array<mixed> $next  Next suffix to try per base key (keeps collisions linear).
 	 * @return array<mixed>
 	 */
-	private function put( array $out, $key, $value ): array {
+	private function put( array $out, $key, $value, array &$next ): array {
 		$original  = (string) $key;
 		$clean     = $this->redact_text( $original );
 		$candidate = $clean;
-		$n         = 1;
-		while ( array_key_exists( $candidate, $out ) ) {
-			++$n;
-			$candidate = $clean . '#' . $n;
+		if ( array_key_exists( $candidate, $out ) ) {
+			$n = isset( $next[ $clean ] ) ? $next[ $clean ] : 2;
+			while ( array_key_exists( $clean . '#' . $n, $out ) ) {
+				++$n;
+			}
+			$candidate      = $clean . '#' . $n;
+			$next[ $clean ] = $n + 1;
 		}
 		$out[ $candidate ] = $value;
 		return $out;
