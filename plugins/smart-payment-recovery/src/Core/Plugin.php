@@ -8,6 +8,10 @@
 namespace SmartPaymentRecovery\Core;
 
 use SmartPaymentRecovery\Admin\RequirementsNotice;
+use SmartPaymentRecovery\Database\Migrator;
+use SmartPaymentRecovery\Database\SiteInitializer;
+use SmartPaymentRecovery\Logging\FallbackLogger;
+use SmartPaymentRecovery\Logging\LoggerInterface;
 
 /**
  * Builds the service container and registers every service once.
@@ -34,6 +38,13 @@ final class Plugin {
 	 * @var bool
 	 */
 	private $booted = false;
+
+	/**
+	 * Ids of services whose register() has already run.
+	 *
+	 * @var array<string, bool>
+	 */
+	private $registered = array();
 
 	/**
 	 * Constructor. Public so tests can build isolated instances; production code uses instance().
@@ -67,6 +78,9 @@ final class Plugin {
 	/**
 	 * Register services and call register() on each Registrable. Later calls do nothing.
 	 *
+	 * Every service is built before any register() runs, and the plugin counts as booted only after
+	 * all registrations succeed. An exception propagates, and a later boot() can retry.
+	 *
 	 * @param Requirements $requirements Requirements gate.
 	 * @return void
 	 */
@@ -75,21 +89,28 @@ final class Plugin {
 			return;
 		}
 
-		$this->booted = true;
-
 		$services = $this->services( $requirements );
 
 		foreach ( $services as $id => $factory ) {
-			$this->container->set( $id, $factory );
-		}
-
-		foreach ( array_keys( $services ) as $id ) {
-			$service = $this->container->get( $id );
-
-			if ( $service instanceof Registrable ) {
-				$service->register();
+			if ( ! $this->container->has( $id ) ) {
+				$this->container->set( $id, $factory );
 			}
 		}
+
+		$built = array();
+
+		foreach ( array_keys( $services ) as $id ) {
+			$built[ $id ] = $this->container->get( $id );
+		}
+
+		foreach ( $built as $id => $service ) {
+			if ( $service instanceof Registrable && ! isset( $this->registered[ $id ] ) ) {
+				$service->register();
+				$this->registered[ $id ] = true;
+			}
+		}
+
+		$this->booted = true;
 
 		/**
 		 * Fires after core services are registered. Extension point for add-ons.
@@ -114,6 +135,28 @@ final class Plugin {
 			},
 			'requirements.notice' => static function () use ( $requirements ) {
 				return new RequirementsNotice( $requirements );
+			},
+			// Task 7 replaces this with the database logger, keeping FallbackLogger as its fallback.
+			'logger'              => static function () {
+				return new FallbackLogger();
+			},
+			'migrator'            => static function ( Container $container ) {
+				global $wpdb;
+
+				if ( ! $wpdb instanceof \wpdb ) {
+					throw new \RuntimeException( 'The wpdb database handle is not available.' );
+				}
+
+				$logger = $container->get( 'logger' );
+
+				if ( ! $logger instanceof LoggerInterface ) {
+					throw new \LogicException( 'The logger service must implement LoggerInterface.' );
+				}
+
+				return new Migrator( $wpdb, $logger );
+			},
+			'site.initializer'    => static function () {
+				return new SiteInitializer( array( Activator::class, 'activate_site' ) );
 			},
 		);
 	}

@@ -36,6 +36,9 @@ require_once WCSPR_PATH . 'autoload.php';
 define( 'WCSPR_MIN_PHP', \SmartPaymentRecovery\Core\Requirements::MIN_PHP );
 define( 'WCSPR_MIN_WP', \SmartPaymentRecovery\Core\Requirements::MIN_WP );
 
+// Activation must run before plugins_loaded, so it is hooked here. Network-wide activation iterates every site.
+register_activation_hook( __FILE__, array( \SmartPaymentRecovery\Core\Activator::class, 'activate' ) );
+
 add_action(
 	'plugins_loaded',
 	static function () {

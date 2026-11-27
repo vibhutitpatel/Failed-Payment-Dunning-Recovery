@@ -5,13 +5,20 @@
  * @package SmartPaymentRecovery
  */
 
+// phpcs:disable WordPress.WP.GlobalVariablesOverride.Prohibited -- Tests install a fake wpdb global.
+
 namespace SmartPaymentRecovery\Tests\Unit\Core;
 
 use Brain\Monkey\Actions;
 use SmartPaymentRecovery\Admin\RequirementsNotice;
 use SmartPaymentRecovery\Core\Container;
 use SmartPaymentRecovery\Core\Plugin;
+use SmartPaymentRecovery\Core\Registrable;
 use SmartPaymentRecovery\Core\Requirements;
+use SmartPaymentRecovery\Database\Migrator;
+use SmartPaymentRecovery\Database\SiteInitializer;
+use SmartPaymentRecovery\Logging\FallbackLogger;
+use SmartPaymentRecovery\Logging\LoggerInterface;
 use SmartPaymentRecovery\Tests\Unit\Support\FakeEnvironment;
 use SmartPaymentRecovery\Tests\Unit\TestCase;
 
@@ -21,6 +28,41 @@ use SmartPaymentRecovery\Tests\Unit\TestCase;
 class PluginTest extends TestCase {
 
 	/**
+	 * Registrable service ids expected today.
+	 *
+	 * @var string[]
+	 */
+	private const REGISTRABLE = array( 'requirements.notice', 'migrator', 'site.initializer' );
+
+	/**
+	 * Previous wpdb global.
+	 *
+	 * @var mixed
+	 */
+	private $old_wpdb;
+
+	/**
+	 * Provide a fake wpdb.
+	 */
+	protected function set_up() {
+		parent::set_up();
+		$this->old_wpdb  = $GLOBALS['wpdb'] ?? null;
+		$GLOBALS['wpdb'] = \Mockery::mock( 'wpdb' );
+	}
+
+	/**
+	 * Restore wpdb.
+	 */
+	protected function tear_down() {
+		if ( null === $this->old_wpdb ) {
+			unset( $GLOBALS['wpdb'] );
+		} else {
+			$GLOBALS['wpdb'] = $this->old_wpdb;
+		}
+		parent::tear_down();
+	}
+
+	/**
 	 * Two boots register each Registrable once and fire the hook once.
 	 */
 	public function test_boot_registers_each_registrable_once() {
@@ -28,6 +70,8 @@ class PluginTest extends TestCase {
 		$plugin       = new Plugin();
 
 		Actions\expectAdded( 'admin_notices' )->once();
+		Actions\expectAdded( 'admin_init' )->once();
+		Actions\expectAdded( 'wp_initialize_site' )->once();
 		Actions\expectDone( 'wcspr_booted' )->once()->with( $plugin->container() );
 
 		$plugin->boot( $requirements );
@@ -35,7 +79,84 @@ class PluginTest extends TestCase {
 
 		$this->assertSame( $requirements, $plugin->container()->get( 'requirements' ) );
 		$this->assertInstanceOf( RequirementsNotice::class, $plugin->container()->get( 'requirements.notice' ) );
+		$this->assertInstanceOf( Migrator::class, $plugin->container()->get( 'migrator' ) );
+		$this->assertInstanceOf( SiteInitializer::class, $plugin->container()->get( 'site.initializer' ) );
 		$this->assertInstanceOf( Container::class, $plugin->container() );
+	}
+
+	/**
+	 * Registrable services are Registrable; plain services are not treated as such.
+	 */
+	public function test_only_registrable_services_are_registrable() {
+		$plugin = new Plugin();
+		$plugin->boot( new Requirements( new FakeEnvironment() ) );
+
+		foreach ( self::REGISTRABLE as $id ) {
+			$this->assertInstanceOf( Registrable::class, $plugin->container()->get( $id ), $id );
+		}
+
+		foreach ( array( 'requirements', 'logger' ) as $id ) {
+			$this->assertNotInstanceOf( Registrable::class, $plugin->container()->get( $id ), $id );
+		}
+
+		$this->assertInstanceOf( LoggerInterface::class, $plugin->container()->get( 'logger' ) );
+		$this->assertInstanceOf( FallbackLogger::class, $plugin->container()->get( 'logger' ) );
+	}
+
+	/**
+	 * By the time wcspr_booted fires, every registration hook is already added.
+	 */
+	public function test_booted_fires_after_registration() {
+		$plugin  = new Plugin();
+		$seen    = null;
+		$checked = false;
+
+		Actions\expectDone( 'wcspr_booted' )->once()->whenHappen(
+			function () use ( $plugin, &$seen, &$checked ) {
+				$checked = true;
+				$seen    = array(
+					'notice'   => has_action( 'admin_notices', array( $plugin->container()->get( 'requirements.notice' ), 'render' ) ),
+					'migrate'  => has_action( 'admin_init', array( $plugin->container()->get( 'migrator' ), 'handle_admin_init' ) ),
+					'new_site' => has_action( 'wp_initialize_site', array( $plugin->container()->get( 'site.initializer' ), 'on_new_site' ) ),
+				);
+			}
+		);
+
+		$plugin->boot( new Requirements( new FakeEnvironment() ) );
+
+		$this->assertTrue( $checked, 'wcspr_booted did not fire.' );
+		foreach ( $seen as $name => $priority ) {
+			$this->assertNotFalse( $priority, "Hook for $name was not added before wcspr_booted." );
+		}
+	}
+
+	/**
+	 * A service that fails to build leaves the plugin unbooted, and a later boot can succeed.
+	 */
+	public function test_failed_boot_does_not_mark_booted_and_can_be_retried() {
+		$requirements = new Requirements( new FakeEnvironment() );
+		$plugin       = new Plugin();
+
+		unset( $GLOBALS['wpdb'] );
+
+		Actions\expectDone( 'wcspr_booted' )->once();
+		Actions\expectAdded( 'admin_notices' )->once();
+		Actions\expectAdded( 'admin_init' )->once();
+		Actions\expectAdded( 'wp_initialize_site' )->once();
+
+		try {
+			$plugin->boot( $requirements );
+			$this->fail( 'boot() should have thrown while wpdb is unavailable.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( 'wpdb', $e->getMessage() );
+		}
+
+		$GLOBALS['wpdb'] = \Mockery::mock( 'wpdb' );
+
+		$plugin->boot( $requirements );
+		$plugin->boot( $requirements );
+
+		$this->assertInstanceOf( Migrator::class, $plugin->container()->get( 'migrator' ) );
 	}
 
 	/**

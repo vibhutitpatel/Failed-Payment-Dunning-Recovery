@@ -3,4 +3,5 @@ parameters:
 	paths:
 		- plugins/smart-payment-recovery/src
 	scanFiles:
+		- plugins/smart-payment-recovery/smart-payment-recovery.php
 		- vendor/php-stubs/woocommerce-stubs/woocommerce-stubs.php
