@@ -14,7 +14,11 @@ use SmartPaymentRecovery\Database\SiteInitializer;
 /**
  * Creates real tables, so it needs WP_TESTS_DIR; the base class skips otherwise.
  *
- * Table creation implicitly commits in MySQL, so tables are dropped explicitly in tear_down().
+ * WP_UnitTestCase::start_transaction() (run from set_up) adds 'query' filters that rewrite CREATE TABLE to
+ * CREATE TEMPORARY TABLE and DROP TABLE to DROP TEMPORARY TABLE. SHOW TABLES does not list temporary tables,
+ * so the Migrator would report every table missing. set_up() removes both filters, as WooCommerce's own tests
+ * do. Real table creation implicitly commits in MySQL, so tear_down() drops the tables and deletes the sites
+ * this test created.
  */
 class ActivationTest extends IntegrationTestCase {
 
@@ -56,7 +60,21 @@ class ActivationTest extends IntegrationTestCase {
 	}
 
 	/**
-	 * Clean up after each test.
+	 * Create real tables instead of temporary ones.
+	 *
+	 * Public to match WP_UnitTestCase::set_up(), which this class extends when WordPress is loaded.
+	 * Filter method names verified in wordpress-develop trunk tests/phpunit/includes/abstract-testcase.php
+	 * (start_transaction() L756-757, _create_temporary_tables() L779, _drop_temporary_tables() L792).
+	 */
+	public function set_up() {
+		parent::set_up();
+		$this->created_blogs = array();
+		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
+		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
+	}
+
+	/**
+	 * Clean up after each test: plugin tables, then the sites this test created (their core tables are real too).
 	 */
 	public function tear_down() {
 		if ( function_exists( 'is_multisite' ) && is_multisite() ) {
@@ -64,10 +82,35 @@ class ActivationTest extends IntegrationTestCase {
 				switch_to_blog( $blog_id );
 				$this->reset_current_site();
 				restore_current_blog();
+				wp_delete_site( $blog_id );
 			}
 		}
+		$this->created_blogs = array();
 		$this->reset_current_site();
 		parent::tear_down();
+	}
+
+	/**
+	 * Whether a SiteInitializer is already hooked to wp_initialize_site (the plugin booted with WooCommerce loaded).
+	 *
+	 * @return bool
+	 */
+	private function site_initializer_hooked(): bool {
+		global $wp_filter;
+
+		if ( ! isset( $wp_filter['wp_initialize_site'] ) ) {
+			return false;
+		}
+
+		foreach ( $wp_filter['wp_initialize_site']->callbacks as $callbacks ) {
+			foreach ( $callbacks as $callback ) {
+				if ( is_array( $callback['function'] ) && $callback['function'][0] instanceof SiteInitializer ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -122,9 +165,15 @@ class ActivationTest extends IntegrationTestCase {
 		$sitewide[ $basename ] = time();
 		update_site_option( 'active_sitewide_plugins', $sitewide );
 
+		// Hook SiteInitializer as Plugin::boot() does, unless the plugin already booted (WC_PLUGIN_FILE set) and
+		// hooked its own, which would provision the new site twice.
+		$initializer = null;
+		if ( ! $this->site_initializer_hooked() ) {
+			$initializer = new SiteInitializer( array( Activator::class, 'activate_site' ) );
+			$initializer->register();
+		}
+
 		try {
-			// Hook SiteInitializer as Plugin::boot() does on a normal request (the plugin may not boot without WooCommerce).
-			( new SiteInitializer( array( Activator::class, 'activate_site' ) ) )->register();
 
 			$blog_id               = (int) self::factory()->blog->create();
 			$this->created_blogs[] = $blog_id;
@@ -134,6 +183,9 @@ class ActivationTest extends IntegrationTestCase {
 			$this->assertSame( '1', (string) get_option( Schema::OPTION ) );
 			restore_current_blog();
 		} finally {
+			if ( null !== $initializer ) {
+				remove_action( 'wp_initialize_site', array( $initializer, 'on_new_site' ), 10 );
+			}
 			unset( $sitewide[ $basename ] );
 			update_site_option( 'active_sitewide_plugins', $sitewide );
 		}
