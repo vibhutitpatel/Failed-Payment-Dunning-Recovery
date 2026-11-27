@@ -1,0 +1,9 @@
+parameters:
+	level: 5
+	paths:
+		- plugins/smart-payment-recovery/src
+	scanFiles:
+		- plugins/smart-payment-recovery/smart-payment-recovery.php
+		- vendor/php-stubs/woocommerce-stubs/woocommerce-stubs.php
+		- tests/phpstan/action-scheduler-stubs.php
+		- tests/phpstan/plugin-constants.php

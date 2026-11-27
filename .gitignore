@@ -1,0 +1,39 @@
+# Dependencies
+/vendor/
+/node_modules/
+plugins/*/vendor/
+plugins/*/node_modules/
+
+# Secrets & local config (never commit)
+.env
+.env.*
+!.env.example
+auth.json
+wp-config.php
+*.pem
+*.key
+
+# Database dumps / customer data (never commit)
+*.sql
+*.sql.gz
+*.csv
+!tests/fixtures/**/*.csv
+
+# Build & test output
+/dist/
+/build/
+/tests/e2e/.auth/
+/test-results/
+/playwright-report/
+.phpunit.result.cache
+.phpcs-cache
+/coverage/
+
+# Local Claude settings
+.claude/settings.local.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
