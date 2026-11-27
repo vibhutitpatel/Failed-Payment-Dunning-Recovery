@@ -1,0 +1,42 @@
+{
+	"name": "vibhuti-crescentek/smart-payment-recovery-monorepo",
+	"description": "Dev tooling for Smart Payment Recovery for WooCommerce (Free + Pro).",
+	"type": "project",
+	"license": "proprietary",
+	"require-dev": {
+		"phpunit/phpunit": "^9.6",
+		"brain/monkey": "^2.6",
+		"yoast/phpunit-polyfills": "*",
+		"squizlabs/php_codesniffer": "*",
+		"wp-coding-standards/wpcs": "^3",
+		"phpcompatibility/phpcompatibility-wp": "*",
+		"woocommerce/woocommerce-sniffs": "*",
+		"dealerdirect/phpcodesniffer-composer-installer": "*",
+		"phpstan/phpstan": "*",
+		"szepeviktor/phpstan-wordpress": "*",
+		"php-stubs/woocommerce-stubs": "*",
+		"phpstan/extension-installer": "*"
+	},
+	"autoload-dev": {
+		"psr-4": {
+			"SmartPaymentRecovery\\": "plugins/smart-payment-recovery/src/",
+			"SmartPaymentRecovery\\Tests\\": "tests/"
+		}
+	},
+	"config": {
+		"platform": {
+			"php": "7.4.33"
+		},
+		"sort-packages": true,
+		"allow-plugins": {
+			"dealerdirect/phpcodesniffer-composer-installer": true,
+			"phpstan/extension-installer": true
+		}
+	},
+	"scripts": {
+		"lint": "phpcs",
+		"lint:fix": "phpcbf",
+		"analyze": "phpstan analyse --memory-limit=1G",
+		"test": "phpunit"
+	}
+}
