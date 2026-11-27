@@ -57,4 +57,13 @@ interface LoggerInterface {
 	 * @return void
 	 */
 	public function error( string $message, array $context = array() ): void;
+
+	/**
+	 * Critical entry.
+	 *
+	 * @param string       $message Message.
+	 * @param array<mixed> $context Context.
+	 * @return void
+	 */
+	public function critical( string $message, array $context = array() ): void;
 }

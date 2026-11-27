@@ -18,6 +18,7 @@ use SmartPaymentRecovery\Core\Requirements;
 use SmartPaymentRecovery\Database\Migrator;
 use SmartPaymentRecovery\Database\SiteInitializer;
 use SmartPaymentRecovery\Logging\FallbackLogger;
+use SmartPaymentRecovery\Logging\Logger;
 use SmartPaymentRecovery\Logging\LoggerInterface;
 use SmartPaymentRecovery\Tests\Unit\Support\FakeEnvironment;
 use SmartPaymentRecovery\Tests\Unit\TestCase;
@@ -32,7 +33,7 @@ class PluginTest extends TestCase {
 	 *
 	 * @var string[]
 	 */
-	private const REGISTRABLE = array( 'requirements.notice', 'migrator', 'site.initializer' );
+	private const REGISTRABLE = array( 'requirements.notice', 'migrator', 'site.initializer', 'retention' );
 
 	/**
 	 * Previous wpdb global.
@@ -100,7 +101,8 @@ class PluginTest extends TestCase {
 		}
 
 		$this->assertInstanceOf( LoggerInterface::class, $plugin->container()->get( 'logger' ) );
-		$this->assertInstanceOf( FallbackLogger::class, $plugin->container()->get( 'logger' ) );
+		$this->assertInstanceOf( Logger::class, $plugin->container()->get( 'logger' ) );
+		$this->assertInstanceOf( FallbackLogger::class, $plugin->container()->get( 'logger.fallback' ) );
 	}
 
 	/**

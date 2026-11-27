@@ -8,10 +8,14 @@
 namespace SmartPaymentRecovery\Core;
 
 use SmartPaymentRecovery\Admin\RequirementsNotice;
+use SmartPaymentRecovery\Database\LogRepository;
 use SmartPaymentRecovery\Database\Migrator;
 use SmartPaymentRecovery\Database\SiteInitializer;
 use SmartPaymentRecovery\Logging\FallbackLogger;
+use SmartPaymentRecovery\Logging\Logger;
 use SmartPaymentRecovery\Logging\LoggerInterface;
+use SmartPaymentRecovery\Logging\RetentionCleanup;
+use SmartPaymentRecovery\Security\Redactor;
 
 /**
  * Builds the service container and registers every service once.
@@ -136,9 +140,32 @@ final class Plugin {
 			'requirements.notice' => static function () use ( $requirements ) {
 				return new RequirementsNotice( $requirements );
 			},
-			// Task 7 replaces this with the database logger, keeping FallbackLogger as its fallback.
-			'logger'              => static function () {
+			'logger.fallback'     => static function () {
 				return new FallbackLogger();
+			},
+			'redactor'            => static function () {
+				return new Redactor();
+			},
+			'log.repository'      => static function () {
+				global $wpdb;
+
+				if ( ! $wpdb instanceof \wpdb ) {
+					throw new \RuntimeException( 'The wpdb database handle is not available.' );
+				}
+
+				return new LogRepository( $wpdb );
+			},
+			// Task 8 wires the minimum level and retention days from settings.
+			'logger'              => static function ( Container $container ) {
+				return new Logger(
+					$container->get( 'log.repository' ),
+					$container->get( 'redactor' ),
+					'warning',
+					$container->get( 'logger.fallback' )
+				);
+			},
+			'retention'           => static function ( Container $container ) {
+				return new RetentionCleanup( $container->get( 'log.repository' ), $container->get( 'logger' ), 30 );
 			},
 			'migrator'            => static function ( Container $container ) {
 				global $wpdb;

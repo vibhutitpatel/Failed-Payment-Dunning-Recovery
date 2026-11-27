@@ -114,6 +114,17 @@ final class FallbackLogger implements LoggerInterface {
 	}
 
 	/**
+	 * Critical entry.
+	 *
+	 * @param string       $message Message.
+	 * @param array<mixed> $context Context.
+	 * @return void
+	 */
+	public function critical( string $message, array $context = array() ): void {
+		$this->log( 'critical', $message, $context );
+	}
+
+	/**
 	 * Replace CR, LF and other control characters with a space, preventing log-line injection.
 	 *
 	 * @param string $text Raw text.

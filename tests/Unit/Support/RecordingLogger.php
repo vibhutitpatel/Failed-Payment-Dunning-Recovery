@@ -82,6 +82,17 @@ final class RecordingLogger implements LoggerInterface {
 	}
 
 	/**
+	 * Critical entry.
+	 *
+	 * @param string       $message Message.
+	 * @param array<mixed> $context Context.
+	 * @return void
+	 */
+	public function critical( string $message, array $context = array() ): void {
+		$this->log( 'critical', $message, $context );
+	}
+
+	/**
 	 * Entries at one level.
 	 *
 	 * @param string $level Level.
