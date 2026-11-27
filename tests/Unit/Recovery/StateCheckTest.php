@@ -156,7 +156,7 @@ class StateCheckTest extends TestCase {
 	 * Cancelled, expired and trashed subscriptions are inactive.
 	 */
 	public function test_inactive_subscription_statuses() {
-		foreach ( array( 'cancelled', 'expired', 'trash' ) as $status ) {
+		foreach ( array( 'cancelled', 'expired', 'trash', 'switched' ) as $status ) {
 			$this->world( $this->order(), $this->subscription( $status ) );
 
 			$this->assertSame( 'subscription_inactive', $this->check->evaluate( $this->event() ), $status );

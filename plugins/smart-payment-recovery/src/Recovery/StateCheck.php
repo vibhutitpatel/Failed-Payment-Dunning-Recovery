@@ -20,7 +20,8 @@ use SmartPaymentRecovery\Logging\LoggerInterface;
  * - wcs_get_subscription_statuses() lists pending, active, on-hold, cancelled, switched, expired and pending-cancel.
  *
  * pending-cancel is deliberately not inactive: the customer has cancelled but is still paid up until the end of
- * the period, so recovery of an outstanding renewal still matters. Only cancelled, expired and trash end recovery.
+ * the period, so recovery of an outstanding renewal still matters. Only cancelled, expired, switched and trash end
+ * recovery. A switched subscription was replaced by another one, so its outstanding renewal is no longer chased.
  */
 final class StateCheck {
 
@@ -34,7 +35,7 @@ final class StateCheck {
 	/**
 	 * Subscription statuses that end recovery.
 	 */
-	const INACTIVE_STATUSES = array( 'cancelled', 'expired', 'trash' );
+	const INACTIVE_STATUSES = array( 'cancelled', 'expired', 'switched', 'trash' );
 
 	/**
 	 * Logger.

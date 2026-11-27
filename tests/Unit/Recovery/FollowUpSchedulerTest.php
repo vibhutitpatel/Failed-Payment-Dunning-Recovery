@@ -76,6 +76,24 @@ class FollowUpSchedulerTest extends TestCase {
 	private $detected;
 
 	/**
+	 * Jobs the stateful as_has_scheduled_action stub reports as pending.
+	 *
+	 * @var array<string, bool>
+	 */
+	private $known = array();
+
+	/**
+	 * Remember a scheduled job for the as_has_scheduled_action stub.
+	 *
+	 * @param string $hook Hook.
+	 * @param mixed  $args Args.
+	 * @return void
+	 */
+	private function remember( string $hook, $args ): void {
+		$this->known[ $hook . '|' . json_encode( $args ) . '|wcspr' ] = true; // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode
+	}
+
+	/**
 	 * Set up.
 	 */
 	protected function set_up() {
@@ -90,13 +108,17 @@ class FollowUpSchedulerTest extends TestCase {
 		Functions\when( 'get_option' )->justReturn( array() );
 		Functions\when( 'as_enqueue_async_action' )->alias(
 			function () {
-				$this->async[] = func_get_args();
+				$args          = func_get_args();
+				$this->async[] = $args;
+				$this->remember( $args[0], $args[1] );
 				return 1;
 			}
 		);
 		Functions\when( 'as_schedule_single_action' )->alias(
 			function () {
-				$this->single[] = func_get_args();
+				$args           = func_get_args();
+				$this->single[] = $args;
+				$this->remember( $args[1], $args[2] );
 				return 1;
 			}
 		);
@@ -107,6 +129,13 @@ class FollowUpSchedulerTest extends TestCase {
 			}
 		);
 
+		Functions\when( 'as_has_scheduled_action' )->alias(
+			function ( $hook, $args = null, $group = '' ) {
+				return isset( $this->known[ $hook . '|' . json_encode( $args ) . '|' . $group ] ); // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode
+			}
+		);
+
+		$this->known       = array();
 		$this->async       = array();
 		$this->single      = array();
 		$this->unscheduled = array();
@@ -203,7 +232,7 @@ class FollowUpSchedulerTest extends TestCase {
 						'template' => 'failed',
 					),
 					'wcspr',
-					true,
+					false,
 				),
 			),
 			$this->async
@@ -218,7 +247,7 @@ class FollowUpSchedulerTest extends TestCase {
 						'template' => 'reminder',
 					),
 					'wcspr',
-					true,
+					false,
 				),
 				array(
 					$this->detected + 7 * self::DAY,
@@ -228,9 +257,9 @@ class FollowUpSchedulerTest extends TestCase {
 						'template' => 'final',
 					),
 					'wcspr',
-					true,
+					false,
 				),
-				array( $this->detected + 14 * self::DAY, 'wcspr_mark_unrecovered', array( 'event_id' => 1 ), 'wcspr', true ),
+				array( $this->detected + 14 * self::DAY, 'wcspr_mark_unrecovered', array( 'event_id' => 1 ), 'wcspr', false ),
 			),
 			$this->single
 		);
@@ -255,6 +284,62 @@ class FollowUpSchedulerTest extends TestCase {
 		$this->assertSame( $this->detected + 2 * self::DAY, $this->single[0][0] );
 		$this->assertSame( $this->detected + 5 * self::DAY, $this->single[1][0] );
 		$this->assertSame( $this->detected + 10 * self::DAY, $this->single[2][0] );
+	}
+
+	/**
+	 * A replayed detection (gateway webhook replay) must not schedule a second set of jobs.
+	 */
+	public function test_replayed_detection_does_not_double_schedule() {
+		$this->seed();
+
+		$this->scheduler->on_detected( 1, true );
+		$this->scheduler->on_detected( 1, true );
+
+		$this->assertCount( 1, $this->async );
+		$this->assertCount( 3, $this->single );
+		$this->assertCount( 4, array_merge( $this->async, $this->single ) );
+	}
+
+	/**
+	 * One event's pending jobs never suppress another event's jobs.
+	 */
+	public function test_other_events_jobs_not_suppressed() {
+		$this->seed();
+		$this->db->events[2]                     = $this->db->events[1];
+		$this->db->events[2]['id']               = 2;
+		$this->db->events[2]['renewal_order_id'] = 23;
+
+		$this->scheduler->on_detected( 1, true );
+		$this->scheduler->on_detected( 2, true );
+
+		$this->assertCount( 2, $this->async );
+		$this->assertCount( 6, $this->single );
+
+		$by_event = array();
+		foreach ( array_merge( $this->async, $this->single ) as $call ) {
+			$args                          = is_array( $call[1] ) ? $call[1] : $call[2];
+			$by_event[ $args['event_id'] ] = ( $by_event[ $args['event_id'] ] ?? 0 ) + 1;
+		}
+		$this->assertSame(
+			array(
+				1 => 4,
+				2 => 4,
+			),
+			$by_event
+		);
+	}
+
+	/**
+	 * A switched subscription is replaced, so the cutoff cancels the event and removes the jobs.
+	 */
+	public function test_cutoff_cancelled_when_subscription_switched() {
+		$this->seed();
+		$this->world( 'failed', 'switched' );
+
+		$this->scheduler->mark_unrecovered( 1 );
+
+		$this->assertSame( 'cancelled', $this->db->events[1]['status'] );
+		$this->assertCount( 4, $this->unscheduled );
 	}
 
 	/**

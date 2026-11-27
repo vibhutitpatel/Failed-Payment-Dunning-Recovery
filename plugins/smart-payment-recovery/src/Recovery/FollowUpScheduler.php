@@ -19,7 +19,7 @@ use SmartPaymentRecovery\Logging\LoggerInterface;
  * Verified Action Scheduler signatures (woocommerce/action-scheduler functions.php):
  * as_enqueue_async_action( $hook, $args, $group, $unique, $priority ),
  * as_schedule_single_action( $timestamp, $hook, $args, $group, $unique, $priority ),
- * as_unschedule_action( $hook, $args, $group ).
+ * as_unschedule_action( $hook, $args, $group ), as_has_scheduled_action( $hook, $args, $group ).
  *
  * Every time is computed from the stored detected_at, so a delayed hook still schedules relative to the failure.
  */
@@ -131,10 +131,10 @@ final class FollowUpScheduler implements Registrable {
 			$detected = false === $detected ? time() : $detected;
 			$day      = defined( 'DAY_IN_SECONDS' ) ? DAY_IN_SECONDS : 86400;
 
-			as_enqueue_async_action( self::EMAIL_HOOK, $this->email_args( $event_id, 'failed' ), self::GROUP, true );
-			as_schedule_single_action( $this->due( $detected + (int) $this->settings->get( 'reminder_days' ) * $day, $event_id, 'reminder' ), self::EMAIL_HOOK, $this->email_args( $event_id, 'reminder' ), self::GROUP, true );
-			as_schedule_single_action( $this->due( $detected + (int) $this->settings->get( 'final_notice_days' ) * $day, $event_id, 'final' ), self::EMAIL_HOOK, $this->email_args( $event_id, 'final' ), self::GROUP, true );
-			as_schedule_single_action( $this->due( $detected + (int) $this->settings->get( 'recovery_window_days' ) * $day, $event_id, 'cutoff' ), self::CUTOFF_HOOK, $this->cutoff_args( $event_id ), self::GROUP, true );
+			$this->schedule_once( self::EMAIL_HOOK, $this->email_args( $event_id, 'failed' ), null, $event_id, 'failed' );
+			$this->schedule_once( self::EMAIL_HOOK, $this->email_args( $event_id, 'reminder' ), $detected + (int) $this->settings->get( 'reminder_days' ) * $day, $event_id, 'reminder' );
+			$this->schedule_once( self::EMAIL_HOOK, $this->email_args( $event_id, 'final' ), $detected + (int) $this->settings->get( 'final_notice_days' ) * $day, $event_id, 'final' );
+			$this->schedule_once( self::CUTOFF_HOOK, $this->cutoff_args( $event_id ), $detected + (int) $this->settings->get( 'recovery_window_days' ) * $day, $event_id, 'cutoff' );
 		} catch ( \Throwable $e ) {
 			$this->log_exception( 'Follow-up jobs could not be scheduled.', $event_id, $e );
 		}
@@ -265,6 +265,34 @@ final class FollowUpScheduler implements Registrable {
 	}
 
 	/**
+	 * Schedule one job unless the same hook, args and group is already pending or running.
+	 *
+	 * The as_has_scheduled_action( $hook, $args, $group ) check matches the exact args and counts pending and in-progress actions
+	 * (action-scheduler functions.php). The guard makes a replayed detection harmless and never lets one event's job
+	 * suppress another's, because the args carry the event id. $unique stays false: the guard is the single mechanism.
+	 *
+	 * @param string               $hook      Hook.
+	 * @param array<string, mixed> $args      Args from the args builders.
+	 * @param int|null             $timestamp Run time, or null for an async action.
+	 * @param int                  $event_id  Event id.
+	 * @param string               $job       Job label for the log.
+	 * @return void
+	 */
+	private function schedule_once( string $hook, array $args, ?int $timestamp, int $event_id, string $job ): void {
+		if ( as_has_scheduled_action( $hook, $args, self::GROUP ) ) {
+			return;
+		}
+
+		if ( null === $timestamp ) {
+			as_enqueue_async_action( $hook, $args, self::GROUP, false );
+
+			return;
+		}
+
+		as_schedule_single_action( $this->due( $timestamp, $event_id, $job ), $hook, $args, self::GROUP, false );
+	}
+
+	/**
 	 * Args for an email job. One builder for scheduling and unscheduling: AS matches args by their JSON form, so key
 	 * order matters.
 	 *
@@ -321,7 +349,7 @@ final class FollowUpScheduler implements Registrable {
 	 * @return bool
 	 */
 	private function scheduler_available(): bool {
-		if ( function_exists( 'as_schedule_single_action' ) ) {
+		if ( function_exists( 'as_schedule_single_action' ) && function_exists( 'as_has_scheduled_action' ) ) {
 			return true;
 		}
 
