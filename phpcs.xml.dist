@@ -37,13 +37,11 @@
 				<element value="SmartPaymentRecovery"/>
 			</property>
 		</properties>
+		<exclude-pattern>*/tests/*</exclude-pattern>
 	</rule>
 
 	<!-- Tests: PSR-4 class files, so WordPress file-naming rules do not apply. -->
 	<rule ref="WordPress.Files.FileName">
-		<exclude-pattern>*/tests/*</exclude-pattern>
-	</rule>
-	<rule ref="WordPress.NamingConventions.PrefixAllGlobals">
 		<exclude-pattern>*/tests/*</exclude-pattern>
 	</rule>
 </ruleset>
