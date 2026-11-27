@@ -1,0 +1,372 @@
+<?php
+/**
+ * Plugin settings.
+ *
+ * @package SmartPaymentRecovery
+ */
+
+namespace SmartPaymentRecovery\Admin;
+
+use SmartPaymentRecovery\Core\Capabilities;
+use SmartPaymentRecovery\Core\Registrable;
+use SmartPaymentRecovery\Logging\LogLevel;
+
+/**
+ * Validated settings stored in one option through the Settings API.
+ *
+ * The get() method works before admin_init because the logger is built at boot. The constructor and get() never
+ * call translation functions; labels are only produced inside register_fields().
+ */
+final class Settings implements Registrable {
+
+	const OPTION = Capabilities::SETTINGS_OPTION;
+	const GROUP  = 'wcspr_settings_group';
+	const PAGE   = 'wcspr_settings';
+
+	const MIN_RETENTION = 1;
+	const MAX_RETENTION = 3650;
+
+	/**
+	 * Callback that re-applies role capabilities.
+	 *
+	 * @var callable
+	 */
+	private $regrant;
+
+	/**
+	 * Constructor.
+	 *
+	 * @param callable|null $regrant Re-grant callback. Defaults to Capabilities::grant().
+	 */
+	public function __construct( $regrant = null ) {
+		$this->regrant = is_callable( $regrant ) ? $regrant : array( Capabilities::class, 'grant' );
+	}
+
+	/**
+	 * Hook into WordPress.
+	 *
+	 * @return void
+	 */
+	public function register(): void {
+		add_action( 'admin_init', array( $this, 'register_fields' ) );
+		add_filter( 'option_page_capability_' . self::GROUP, array( $this, 'save_capability' ) );
+		add_action( 'update_option_' . self::OPTION, array( $this, 'on_update' ), 10, 2 );
+		add_action( 'add_option_' . self::OPTION, array( $this, 'on_add' ), 10, 2 );
+	}
+
+	/**
+	 * Capability required to save the settings page.
+	 *
+	 * @param mixed $capability Default capability (ignored).
+	 * @return string
+	 */
+	public function save_capability( $capability = '' ): string {
+		unset( $capability );
+
+		return Capabilities::SETTINGS;
+	}
+
+	/**
+	 * Default values.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function defaults(): array {
+		return array(
+			'log_level'                => LogLevel::WARNING,
+			'retention_days'           => 30,
+			'delete_data_on_uninstall' => false,
+			'logs_for_shop_manager'    => false,
+			'upgrade_url'              => 'https://YOUR-DOMAIN.com/payment-recovery/',
+		);
+	}
+
+	/**
+	 * One setting value, normalized. Null for an unknown key.
+	 *
+	 * @param string $key Setting key.
+	 * @return mixed
+	 */
+	public function get( string $key ) {
+		$all = $this->stored();
+
+		if ( ! array_key_exists( $key, $all ) ) {
+			return null;
+		}
+
+		if ( 'upgrade_url' === $key ) {
+			/**
+			 * Filters the upgrade base URL. The result must be https, otherwise the stored value is used.
+			 *
+			 * @since 0.1.0
+			 *
+			 * @param string $url Stored upgrade URL.
+			 */
+			$filtered = apply_filters( 'wcspr_upgrade_base_url', $all['upgrade_url'] );
+
+			return $this->is_https_url( $filtered ) ? $filtered : $all['upgrade_url'];
+		}
+
+		return $all[ $key ];
+	}
+
+	/**
+	 * Every setting, with the upgrade URL filter applied.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function all(): array {
+		$out = array();
+
+		foreach ( array_keys( $this->defaults() ) as $key ) {
+			$out[ $key ] = $this->get( $key );
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Stored settings normalized over the defaults, without the upgrade URL filter.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function stored(): array {
+		$defaults = $this->defaults();
+		$raw      = get_option( self::OPTION, $defaults );
+		$raw      = is_array( $raw ) ? $raw : array();
+		$out      = $defaults;
+
+		if ( isset( $raw['log_level'] ) && is_string( $raw['log_level'] ) && LogLevel::is_valid( $raw['log_level'] ) ) {
+			$out['log_level'] = $raw['log_level'];
+		}
+
+		if ( isset( $raw['retention_days'] ) && is_numeric( $raw['retention_days'] ) ) {
+			$out['retention_days'] = max( self::MIN_RETENTION, min( self::MAX_RETENTION, (int) $raw['retention_days'] ) );
+		}
+
+		// Same truthiness the Capabilities and Uninstaller readers apply.
+		$out['delete_data_on_uninstall'] = ! empty( $raw['delete_data_on_uninstall'] );
+		$out['logs_for_shop_manager']    = ! empty( $raw['logs_for_shop_manager'] );
+
+		if ( isset( $raw['upgrade_url'] ) && $this->is_https_url( $raw['upgrade_url'] ) ) {
+			$out['upgrade_url'] = $raw['upgrade_url'];
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Validate submitted settings. Input is untrusted.
+	 *
+	 * @param mixed $input Submitted value.
+	 * @return array<string, mixed>
+	 */
+	public function sanitize( $input ): array {
+		$previous = $this->stored();
+
+		if ( ! is_array( $input ) ) {
+			return $previous;
+		}
+
+		$result = $previous;
+
+		if ( array_key_exists( 'log_level', $input ) ) {
+			if ( is_string( $input['log_level'] ) && LogLevel::is_valid( $input['log_level'] ) ) {
+				$result['log_level'] = $input['log_level'];
+			} else {
+				$this->error( 'wcspr_log_level', __( 'The log level was not valid, so the previous value was kept.', 'smart-payment-recovery' ) );
+			}
+		}
+
+		if ( array_key_exists( 'retention_days', $input ) ) {
+			$days = $input['retention_days'];
+
+			if ( ( is_string( $days ) || is_int( $days ) || is_float( $days ) ) && is_numeric( $days ) ) {
+				$days                     = (int) $days;
+				$clamped                  = max( self::MIN_RETENTION, min( self::MAX_RETENTION, $days ) );
+				$result['retention_days'] = $clamped;
+
+				if ( $clamped !== $days ) {
+					$this->error( 'wcspr_retention_days', __( 'The retention period was outside the allowed range and was adjusted.', 'smart-payment-recovery' ) );
+				}
+			} else {
+				$this->error( 'wcspr_retention_days', __( 'The retention period must be a number, so the previous value was kept.', 'smart-payment-recovery' ) );
+			}
+		}
+
+		// A checkbox is on only for the exact string "1"; a missing key means unchecked.
+		foreach ( array( 'delete_data_on_uninstall', 'logs_for_shop_manager' ) as $flag ) {
+			$result[ $flag ] = isset( $input[ $flag ] ) && '1' === $input[ $flag ];
+		}
+
+		if ( array_key_exists( 'upgrade_url', $input ) ) {
+			$url = is_string( $input['upgrade_url'] ) ? esc_url_raw( trim( $input['upgrade_url'] ) ) : '';
+
+			if ( '' !== $url && $this->is_https_url( $url ) ) {
+				$result['upgrade_url'] = $url;
+			} else {
+				$this->error( 'wcspr_upgrade_url', __( 'The upgrade URL must be a valid https address, so the previous value was kept.', 'smart-payment-recovery' ) );
+			}
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Re-apply role capabilities when the logs-for-shop-manager setting changed.
+	 *
+	 * Runs on update_option_{option}, after the new value is stored. Capabilities::grant() reads the stored
+	 * option, so running it inside sanitize() would apply the previous value.
+	 *
+	 * @param mixed $old_value Previous value.
+	 * @param mixed $value     New value.
+	 * @return void
+	 */
+	public function on_update( $old_value, $value ): void {
+		$old = is_array( $old_value ) && ! empty( $old_value['logs_for_shop_manager'] );
+		$new = is_array( $value ) && ! empty( $value['logs_for_shop_manager'] );
+
+		if ( $old !== $new ) {
+			call_user_func( $this->regrant );
+		}
+	}
+
+	/**
+	 * First save: the default for the flag is off, so only an enabled flag is a change.
+	 *
+	 * @param string $option Option name.
+	 * @param mixed  $value  New value.
+	 * @return void
+	 */
+	public function on_add( $option, $value ): void {
+		unset( $option );
+
+		if ( is_array( $value ) && ! empty( $value['logs_for_shop_manager'] ) ) {
+			call_user_func( $this->regrant );
+		}
+	}
+
+	/**
+	 * Register the setting, section and fields.
+	 *
+	 * @return void
+	 */
+	public function register_fields(): void {
+		register_setting(
+			self::GROUP,
+			self::OPTION,
+			array(
+				'type'              => 'array',
+				'sanitize_callback' => array( $this, 'sanitize' ),
+				'default'           => $this->defaults(),
+				'show_in_rest'      => false,
+			)
+		);
+
+		add_settings_section( 'wcspr_general', __( 'General', 'smart-payment-recovery' ), '__return_false', self::PAGE );
+
+		$fields = array(
+			'log_level'                => array( __( 'Minimum log level', 'smart-payment-recovery' ), 'render_log_level' ),
+			'retention_days'           => array( __( 'Log retention (days)', 'smart-payment-recovery' ), 'render_retention_days' ),
+			'logs_for_shop_manager'    => array( __( 'Logs for shop managers', 'smart-payment-recovery' ), 'render_logs_for_shop_manager' ),
+			'delete_data_on_uninstall' => array( __( 'Delete data on uninstall', 'smart-payment-recovery' ), 'render_delete_data_on_uninstall' ),
+			'upgrade_url'              => array( __( 'Upgrade URL', 'smart-payment-recovery' ), 'render_upgrade_url' ),
+		);
+
+		foreach ( array_keys( $this->defaults() ) as $key ) {
+			add_settings_field( $key, $fields[ $key ][0], array( $this, $fields[ $key ][1] ), self::PAGE, 'wcspr_general', array( 'label_for' => 'wcspr-' . $key ) );
+		}
+	}
+
+	/**
+	 * Render the log level select.
+	 *
+	 * @return void
+	 */
+	public function render_log_level(): void {
+		$current = $this->get( 'log_level' );
+
+		echo '<select id="wcspr-log_level" name="' . esc_attr( self::OPTION . '[log_level]' ) . '">';
+		foreach ( LogLevel::all() as $level ) {
+			echo '<option value="' . esc_attr( $level ) . '"' . ( $level === $current ? ' selected' : '' ) . '>' . esc_html( $level ) . '</option>';
+		}
+		echo '</select>';
+	}
+
+	/**
+	 * Render the retention days input.
+	 *
+	 * @return void
+	 */
+	public function render_retention_days(): void {
+		echo '<input type="number" id="wcspr-retention_days" min="' . esc_attr( (string) self::MIN_RETENTION ) . '" max="' . esc_attr( (string) self::MAX_RETENTION ) . '" name="' . esc_attr( self::OPTION . '[retention_days]' ) . '" value="' . esc_attr( (string) $this->get( 'retention_days' ) ) . '" class="small-text" />';
+	}
+
+	/**
+	 * Render the delete-on-uninstall checkbox.
+	 *
+	 * @return void
+	 */
+	public function render_delete_data_on_uninstall(): void {
+		$this->render_checkbox( 'delete_data_on_uninstall', __( 'Delete all plugin data when the plugin is deleted.', 'smart-payment-recovery' ) );
+	}
+
+	/**
+	 * Render the logs-for-shop-manager checkbox.
+	 *
+	 * @return void
+	 */
+	public function render_logs_for_shop_manager(): void {
+		$this->render_checkbox( 'logs_for_shop_manager', __( 'Let shop managers view the logs.', 'smart-payment-recovery' ) );
+	}
+
+	/**
+	 * Render the upgrade URL input.
+	 *
+	 * @return void
+	 */
+	public function render_upgrade_url(): void {
+		echo '<input type="url" id="wcspr-upgrade_url" name="' . esc_attr( self::OPTION . '[upgrade_url]' ) . '" value="' . esc_url( (string) $this->get( 'upgrade_url' ) ) . '" class="regular-text" />';
+	}
+
+	/**
+	 * Output one checkbox field.
+	 *
+	 * @param string $key   Setting key.
+	 * @param string $label Translated label.
+	 * @return void
+	 */
+	private function render_checkbox( string $key, string $label ): void {
+		echo '<label><input type="checkbox" id="' . esc_attr( 'wcspr-' . $key ) . '" name="' . esc_attr( self::OPTION . '[' . $key . ']' ) . '" value="1"' . ( $this->get( $key ) ? ' checked' : '' ) . ' /> ' . esc_html( $label ) . '</label>';
+	}
+
+	/**
+	 * Whether a URL is https with a host.
+	 *
+	 * @param mixed $url URL.
+	 * @return bool
+	 */
+	private function is_https_url( $url ): bool {
+		if ( ! is_string( $url ) ) {
+			return false;
+		}
+
+		$parts = wp_parse_url( $url );
+
+		return is_array( $parts )
+			&& isset( $parts['scheme'], $parts['host'] )
+			&& 'https' === $parts['scheme']
+			&& '' !== $parts['host'];
+	}
+
+	/**
+	 * Raise one settings error. Never includes user input.
+	 *
+	 * @param string $code    Field-specific code.
+	 * @param string $message Translated message.
+	 * @return void
+	 */
+	private function error( string $code, string $message ): void {
+		add_settings_error( self::PAGE, $code, esc_html( $message ), 'error' );
+	}
+}

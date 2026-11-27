@@ -1,0 +1,581 @@
+<?php
+/**
+ * Settings tests.
+ *
+ * @package SmartPaymentRecovery
+ */
+
+namespace SmartPaymentRecovery\Tests\Unit\Admin;
+
+use Brain\Monkey\Actions;
+use Brain\Monkey\Filters;
+use Brain\Monkey\Functions;
+use SmartPaymentRecovery\Admin\Settings;
+use SmartPaymentRecovery\Core\Capabilities;
+use SmartPaymentRecovery\Tests\Unit\TestCase;
+
+/**
+ * Validation, defaults, hooks and field rendering.
+ */
+class SettingsTest extends TestCase {
+
+	/**
+	 * Stored option value.
+	 *
+	 * @var mixed
+	 */
+	private $stored = false;
+
+	/**
+	 * Settings errors raised, as code strings.
+	 *
+	 * @var string[]
+	 */
+	private $errors = array();
+
+	/**
+	 * Number of times the cap re-grant callback ran.
+	 *
+	 * @var int
+	 */
+	private $grants = 0;
+
+	/**
+	 * Stub WordPress functions against in-memory state.
+	 */
+	protected function set_up() {
+		parent::set_up();
+		$this->stored = false;
+		$this->errors = array();
+		$this->grants = 0;
+
+		Functions\when( 'get_option' )->alias(
+			function ( $name, $fallback = false ) {
+				return false === $this->stored ? $fallback : $this->stored;
+			}
+		);
+		Functions\when( 'wp_parse_url' )->alias(
+			static function ( $url, $component = -1 ) {
+				return parse_url( $url, $component ); // phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url
+			}
+		);
+		Functions\when( 'add_settings_error' )->alias(
+			function ( $setting, $code, $message, $type = 'error' ) {
+				$this->errors[] = $code;
+				unset( $setting, $message, $type );
+			}
+		);
+		Functions\when( 'apply_filters' )->alias(
+			static function ( $hook, $value ) {
+				unset( $hook );
+				return $value;
+			}
+		);
+	}
+
+	/**
+	 * Build the subject with a counting re-grant callback.
+	 *
+	 * @return Settings
+	 */
+	private function settings(): Settings {
+		return new Settings(
+			function () {
+				++$this->grants;
+			}
+		);
+	}
+
+	/**
+	 * Test: defaults.
+	 */
+	public function test_defaults() {
+		$this->assertSame(
+			array(
+				'log_level'                => 'warning',
+				'retention_days'           => 30,
+				'delete_data_on_uninstall' => false,
+				'logs_for_shop_manager'    => false,
+				'upgrade_url'              => 'https://YOUR-DOMAIN.com/payment-recovery/',
+			),
+			$this->settings()->defaults()
+		);
+		$this->assertSame( 'warning', $this->settings()->get( 'log_level' ) );
+		$this->assertSame( Capabilities::SETTINGS_OPTION, Settings::OPTION );
+	}
+
+	/**
+	 * Test: get works before admin init and unknown key is null.
+	 */
+	public function test_get_works_before_admin_init_and_unknown_key_is_null() {
+		$this->stored = 'garbage';
+		$this->assertSame( 30, $this->settings()->get( 'retention_days' ) );
+		$this->assertNull( $this->settings()->get( 'nope' ) );
+		$this->assertSame( array_keys( $this->settings()->defaults() ), array_keys( $this->settings()->all() ) );
+	}
+
+	/**
+	 * Data-driven case.
+	 *
+	 * @dataProvider retention_provider
+	 *
+	 * @param mixed $input    Submitted value.
+	 * @param int   $expected Stored value.
+	 * @param int   $errors   Settings errors expected.
+	 */
+	public function test_retention_clamped( $input, int $expected, int $errors ) {
+		$result = $this->settings()->sanitize( array( 'retention_days' => $input ) );
+
+		$this->assertSame( $expected, $result['retention_days'] );
+		$this->assertCount( $errors, $this->errors );
+	}
+
+	/**
+	 * Cases for test_retention_clamped.
+	 *
+	 * @return array<string, array<mixed>>
+	 */
+	public function retention_provider(): array {
+		return array(
+			'zero'      => array( '0', 1, 1 ),
+			'negative'  => array( '-5', 1, 1 ),
+			'too large' => array( '99999', 3650, 1 ),
+			'valid'     => array( '45', 45, 0 ),
+			'upper'     => array( '3650', 3650, 0 ),
+			'text'      => array( 'abc', 30, 1 ),
+			'array'     => array( array( '1' ), 30, 1 ),
+		);
+	}
+
+	/**
+	 * Test: non numeric retention keeps previous value.
+	 */
+	public function test_non_numeric_retention_keeps_previous_value() {
+		$this->stored = array( 'retention_days' => 90 );
+
+		$result = $this->settings()->sanitize( array( 'retention_days' => 'abc' ) );
+
+		$this->assertSame( 90, $result['retention_days'] );
+		$this->assertSame( array( 'wcspr_retention_days' ), $this->errors );
+	}
+
+	/**
+	 * Test: invalid log level keeps previous.
+	 */
+	public function test_invalid_log_level_keeps_previous() {
+		$this->stored = array( 'log_level' => 'error' );
+
+		$result = $this->settings()->sanitize( array( 'log_level' => 'verbose' ) );
+
+		$this->assertSame( 'error', $result['log_level'] );
+		$this->assertSame( array( 'wcspr_log_level' ), $this->errors );
+	}
+
+	/**
+	 * Test: valid log level saved.
+	 */
+	public function test_valid_log_level_saved() {
+		$result = $this->settings()->sanitize( array( 'log_level' => 'debug' ) );
+
+		$this->assertSame( 'debug', $result['log_level'] );
+		$this->assertSame( array(), $this->errors );
+	}
+
+	/**
+	 * Test: missing non checkbox keys keep previous value.
+	 */
+	public function test_missing_non_checkbox_keys_keep_previous_value() {
+		$this->stored = array(
+			'log_level'      => 'info',
+			'retention_days' => 12,
+			'upgrade_url'    => 'https://example.com/up/',
+		);
+
+		$result = $this->settings()->sanitize( array() );
+
+		$this->assertSame( 'info', $result['log_level'] );
+		$this->assertSame( 12, $result['retention_days'] );
+		$this->assertSame( 'https://example.com/up/', $result['upgrade_url'] );
+		$this->assertSame( array(), $this->errors );
+	}
+
+	/**
+	 * Test: unknown keys dropped.
+	 */
+	public function test_unknown_keys_dropped() {
+		$result = $this->settings()->sanitize(
+			array(
+				'evil'      => 'x',
+				'log_level' => 'info',
+			)
+		);
+
+		$this->assertArrayNotHasKey( 'evil', $result );
+		$this->assertSame( array_keys( $this->settings()->defaults() ), array_keys( $result ) );
+	}
+
+	/**
+	 * Test: non array input returns previous or defaults.
+	 */
+	public function test_non_array_input_returns_previous_or_defaults() {
+		$this->assertSame( $this->settings()->defaults(), $this->settings()->sanitize( 'junk' ) );
+
+		$this->stored = array( 'retention_days' => 77 );
+		$result       = $this->settings()->sanitize( null );
+		$this->assertSame( 77, $result['retention_days'] );
+		$this->assertSame( array_keys( $this->settings()->defaults() ), array_keys( $result ) );
+	}
+
+	/**
+	 * Data-driven case.
+	 *
+	 * @dataProvider bad_urls
+	 *
+	 * @param mixed $url Submitted URL.
+	 */
+	public function test_non_https_upgrade_url_rejected( $url ) {
+		$this->stored = array( 'upgrade_url' => 'https://example.com/ok/' );
+
+		$result = $this->settings()->sanitize( array( 'upgrade_url' => $url ) );
+
+		$this->assertSame( 'https://example.com/ok/', $result['upgrade_url'] );
+		$this->assertSame( array( 'wcspr_upgrade_url' ), $this->errors );
+	}
+
+	/**
+	 * Rejected URLs.
+	 *
+	 * @return array<string, array<mixed>>
+	 */
+	public function bad_urls(): array {
+		return array(
+			'http'       => array( 'http://example.com/' ),
+			'javascript' => array( 'javascript:alert(1)' ),
+			'no host'    => array( 'https://' ),
+			'empty'      => array( '' ),
+			'array'      => array( array( 'https://example.com/' ) ),
+		);
+	}
+
+	/**
+	 * Test: https upgrade url saved.
+	 */
+	public function test_https_upgrade_url_saved() {
+		$result = $this->settings()->sanitize( array( 'upgrade_url' => ' https://example.com/pro/ ' ) );
+
+		$this->assertSame( 'https://example.com/pro/', $result['upgrade_url'] );
+		$this->assertSame( array(), $this->errors );
+	}
+
+	/**
+	 * Test: checkboxes true only for one.
+	 */
+	public function test_checkboxes_true_only_for_one() {
+		$result = $this->settings()->sanitize(
+			array(
+				'delete_data_on_uninstall' => '1',
+				'logs_for_shop_manager'    => '1',
+			)
+		);
+
+		$this->assertTrue( $result['delete_data_on_uninstall'] );
+		$this->assertTrue( $result['logs_for_shop_manager'] );
+
+		$result = $this->settings()->sanitize( array() );
+		$this->assertFalse( $result['delete_data_on_uninstall'] );
+		$this->assertFalse( $result['logs_for_shop_manager'] );
+	}
+
+	/**
+	 * Test: missing checkbox unchecks previously enabled.
+	 */
+	public function test_missing_checkbox_unchecks_previously_enabled() {
+		$this->stored = array(
+			'delete_data_on_uninstall' => true,
+			'logs_for_shop_manager'    => true,
+		);
+
+		$result = $this->settings()->sanitize( array( 'log_level' => 'info' ) );
+
+		$this->assertFalse( $result['delete_data_on_uninstall'] );
+		$this->assertFalse( $result['logs_for_shop_manager'] );
+	}
+
+	/**
+	 * Test: boolean strings never stored truthy.
+	 */
+	public function test_boolean_strings_never_stored_truthy() {
+		foreach ( array( 'no', 'false', '0', '', array( '1' ), 1, true ) as $value ) {
+			$result = $this->settings()->sanitize(
+				array(
+					'delete_data_on_uninstall' => $value,
+					'logs_for_shop_manager'    => $value,
+				)
+			);
+
+			$this->assertFalse( $result['delete_data_on_uninstall'], var_export( $value, true ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export
+			$this->assertFalse( $result['logs_for_shop_manager'], var_export( $value, true ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export
+		}
+	}
+
+	/**
+	 * Test: upgrade url filter applies on read only when https.
+	 */
+	public function test_upgrade_url_filter_applies_on_read_only_when_https() {
+		$this->stored = array( 'upgrade_url' => 'https://stored.example.com/' );
+		Functions\when( 'apply_filters' )->alias(
+			static function ( $hook, $value ) {
+				return 'wcspr_upgrade_base_url' === $hook ? 'https://filtered.example.com/' : $value;
+			}
+		);
+		$this->assertSame( 'https://filtered.example.com/', $this->settings()->get( 'upgrade_url' ) );
+
+		Functions\when( 'apply_filters' )->alias(
+			static function ( $hook, $value ) {
+				return 'wcspr_upgrade_base_url' === $hook ? 'http://insecure.example.com/' : $value;
+			}
+		);
+		$this->assertSame( 'https://stored.example.com/', $this->settings()->get( 'upgrade_url' ) );
+
+		Functions\when( 'apply_filters' )->alias(
+			static function ( $hook, $value ) {
+				return 'wcspr_upgrade_base_url' === $hook ? array( 'x' ) : $value;
+			}
+		);
+		$this->assertSame( 'https://stored.example.com/', $this->settings()->get( 'upgrade_url' ) );
+	}
+
+	/**
+	 * Test: filter is not applied on save.
+	 */
+	public function test_filter_is_not_applied_on_save() {
+		Functions\when( 'apply_filters' )->alias(
+			static function () {
+				return 'https://filtered.example.com/';
+			}
+		);
+
+		$result = $this->settings()->sanitize( array() );
+
+		$this->assertSame( 'https://YOUR-DOMAIN.com/payment-recovery/', $result['upgrade_url'] );
+	}
+
+	/**
+	 * Test: toggle logs for shop manager regrants caps.
+	 */
+	public function test_toggle_logs_for_shop_manager_regrants_caps() {
+		$settings = $this->settings();
+
+		$settings->on_update(
+			array( 'logs_for_shop_manager' => false ),
+			array( 'logs_for_shop_manager' => true )
+		);
+		$this->assertSame( 1, $this->grants );
+
+		$settings->on_update(
+			array( 'logs_for_shop_manager' => true ),
+			array( 'logs_for_shop_manager' => false )
+		);
+		$this->assertSame( 2, $this->grants );
+	}
+
+	/**
+	 * Test: unchanged logs flag does not regrant.
+	 */
+	public function test_unchanged_logs_flag_does_not_regrant() {
+		$this->settings()->on_update(
+			array(
+				'logs_for_shop_manager' => true,
+				'log_level'             => 'info',
+			),
+			array(
+				'logs_for_shop_manager' => true,
+				'log_level'             => 'debug',
+			)
+		);
+
+		$this->assertSame( 0, $this->grants );
+	}
+
+	/**
+	 * Test: first save regrants when flag enabled.
+	 */
+	public function test_first_save_regrants_when_flag_enabled() {
+		$settings = $this->settings();
+
+		$settings->on_add( Settings::OPTION, array( 'logs_for_shop_manager' => true ) );
+		$this->assertSame( 1, $this->grants );
+
+		$settings->on_add( Settings::OPTION, array( 'logs_for_shop_manager' => false ) );
+		$this->assertSame( 1, $this->grants );
+	}
+
+	/**
+	 * Test: regrant runs after option is saved not inside sanitize.
+	 */
+	public function test_regrant_runs_after_option_is_saved_not_inside_sanitize() {
+		$this->settings()->sanitize( array( 'logs_for_shop_manager' => '1' ) );
+
+		$this->assertSame( 0, $this->grants, 'Capabilities::grant() reads the stored option, so it must run after the save.' );
+	}
+
+	/**
+	 * Test: save capability is manage settings.
+	 */
+	public function test_save_capability_is_manage_settings() {
+		$this->assertSame( 'wcspr_manage_settings', Capabilities::SETTINGS );
+
+		$settings = $this->settings();
+		$settings->register();
+
+		$this->assertSame( Capabilities::SETTINGS, $settings->save_capability( 'manage_options' ) );
+	}
+
+	/**
+	 * Test: register hooks.
+	 */
+	public function test_register_hooks() {
+		$settings = $this->settings();
+
+		Actions\expectAdded( 'admin_init' )->once()->with( array( $settings, 'register_fields' ) );
+		Actions\expectAdded( 'update_option_wcspr_settings' )->once()->with( array( $settings, 'on_update' ), 10, 2 );
+		Actions\expectAdded( 'add_option_wcspr_settings' )->once()->with( array( $settings, 'on_add' ), 10, 2 );
+		Filters\expectAdded( 'option_page_capability_wcspr_settings_group' )->once();
+
+		$settings->register();
+		$this->addToAssertionCount( 1 );
+	}
+
+	/**
+	 * Test: register fields registers setting sections and fields.
+	 */
+	public function test_register_fields_registers_setting_sections_and_fields() {
+		$settings = $this->settings();
+		$fields   = array();
+
+		Functions\expect( 'register_setting' )->once()->with(
+			'wcspr_settings_group',
+			'wcspr_settings',
+			\Mockery::on(
+				static function ( $args ) use ( $settings ) {
+					return array( $settings, 'sanitize' ) === $args['sanitize_callback']
+						&& 'array' === $args['type']
+						&& false === $args['show_in_rest']
+						&& $settings->defaults() === $args['default'];
+				}
+			)
+		);
+		Functions\expect( 'add_settings_section' )->atLeast()->once();
+		Functions\when( 'add_settings_field' )->alias(
+			function ( $id, $title, $callback, $page ) use ( &$fields ) {
+				$fields[ $id ] = array( $callback, $page );
+				unset( $title );
+			}
+		);
+
+		$settings->register_fields();
+
+		$this->assertSame(
+			array( 'log_level', 'retention_days', 'delete_data_on_uninstall', 'logs_for_shop_manager', 'upgrade_url' ),
+			array_keys( $fields )
+		);
+		foreach ( $fields as $field ) {
+			$this->assertSame( 'wcspr_settings', $field[1] );
+			$this->assertIsCallable( $field[0] );
+		}
+	}
+
+	/**
+	 * Test: render callbacks output names and attributes.
+	 */
+	public function test_render_callbacks_output_names_and_attributes() {
+		$this->stored = array(
+			'log_level'                => 'error',
+			'retention_days'           => 45,
+			'delete_data_on_uninstall' => true,
+			'logs_for_shop_manager'    => false,
+		);
+		$settings     = $this->settings();
+
+		ob_start();
+		$settings->render_log_level();
+		$html = (string) ob_get_clean();
+		$this->assertStringContainsString( 'name="wcspr_settings[log_level]"', $html );
+		$this->assertStringContainsString( '<option value="error" selected', $html );
+		$this->assertSame( 5, substr_count( $html, '<option ' ) );
+
+		ob_start();
+		$settings->render_retention_days();
+		$html = (string) ob_get_clean();
+		$this->assertStringContainsString( 'type="number"', $html );
+		$this->assertStringContainsString( 'min="1"', $html );
+		$this->assertStringContainsString( 'max="3650"', $html );
+		$this->assertStringContainsString( 'value="45"', $html );
+
+		ob_start();
+		$settings->render_delete_data_on_uninstall();
+		$html = (string) ob_get_clean();
+		$this->assertStringContainsString( 'name="wcspr_settings[delete_data_on_uninstall]"', $html );
+		$this->assertStringContainsString( 'value="1"', $html );
+		$this->assertStringContainsString( 'checked', $html );
+
+		ob_start();
+		$settings->render_logs_for_shop_manager();
+		$html = (string) ob_get_clean();
+		$this->assertStringContainsString( 'name="wcspr_settings[logs_for_shop_manager]"', $html );
+		$this->assertStringNotContainsString( 'checked', $html );
+
+		ob_start();
+		$settings->render_upgrade_url();
+		$html = (string) ob_get_clean();
+		$this->assertStringContainsString( 'type="url"', $html );
+		$this->assertStringContainsString( 'name="wcspr_settings[upgrade_url]"', $html );
+	}
+
+	/**
+	 * Data-driven case.
+	 *
+	 * @dataProvider render_methods
+	 *
+	 * @param string $method Render method.
+	 */
+	public function test_render_callbacks_escape_stored_values( string $method ) {
+		$evil         = '"><script>alert(1)</script>';
+		$this->stored = array(
+			'log_level'                => $evil,
+			'retention_days'           => $evil,
+			'delete_data_on_uninstall' => $evil,
+			'logs_for_shop_manager'    => $evil,
+			'upgrade_url'              => 'https://example.com/' . $evil,
+		);
+
+		// The Brain Monkey esc_url stub does not strip quotes or angle brackets the way WordPress does.
+		Functions\when( 'esc_url' )->alias(
+			static function ( $url ) {
+				return htmlspecialchars( $url, ENT_QUOTES );
+			}
+		);
+
+		ob_start();
+		$this->settings()->$method();
+		$html = (string) ob_get_clean();
+
+		$this->assertStringNotContainsString( '<script>', $html );
+		$this->assertStringNotContainsString( '"><script', $html );
+	}
+
+	/**
+	 * Render callbacks.
+	 *
+	 * @return array<string, array<string>>
+	 */
+	public function render_methods(): array {
+		return array(
+			'log_level'      => array( 'render_log_level' ),
+			'retention_days' => array( 'render_retention_days' ),
+			'delete_data'    => array( 'render_delete_data_on_uninstall' ),
+			'logs_shop_mgr'  => array( 'render_logs_for_shop_manager' ),
+			'upgrade_url'    => array( 'render_upgrade_url' ),
+		);
+	}
+}

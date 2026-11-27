@@ -10,6 +10,7 @@
 namespace SmartPaymentRecovery\Tests\Unit\Core;
 
 use Brain\Monkey\Actions;
+use Brain\Monkey\Functions;
 use SmartPaymentRecovery\Admin\RequirementsNotice;
 use SmartPaymentRecovery\Core\Container;
 use SmartPaymentRecovery\Core\Plugin;
@@ -33,7 +34,7 @@ class PluginTest extends TestCase {
 	 *
 	 * @var string[]
 	 */
-	private const REGISTRABLE = array( 'requirements.notice', 'migrator', 'site.initializer', 'retention' );
+	private const REGISTRABLE = array( 'requirements.notice', 'migrator', 'site.initializer', 'retention', 'settings' );
 
 	/**
 	 * Previous wpdb global.
@@ -49,6 +50,9 @@ class PluginTest extends TestCase {
 		parent::set_up();
 		$this->old_wpdb  = $GLOBALS['wpdb'] ?? null;
 		$GLOBALS['wpdb'] = \Mockery::mock( 'wpdb' );
+		Functions\when( 'get_option' )->justReturn( false );
+		Functions\when( 'wp_parse_url' )->alias( 'parse_url' );
+		Functions\when( 'apply_filters' )->returnArg( 2 );
 	}
 
 	/**
@@ -71,7 +75,7 @@ class PluginTest extends TestCase {
 		$plugin       = new Plugin();
 
 		Actions\expectAdded( 'admin_notices' )->once();
-		Actions\expectAdded( 'admin_init' )->once();
+		Actions\expectAdded( 'admin_init' )->twice();
 		Actions\expectAdded( 'wp_initialize_site' )->once();
 		Actions\expectDone( 'wcspr_booted' )->once()->with( $plugin->container() );
 
@@ -83,6 +87,29 @@ class PluginTest extends TestCase {
 		$this->assertInstanceOf( Migrator::class, $plugin->container()->get( 'migrator' ) );
 		$this->assertInstanceOf( SiteInitializer::class, $plugin->container()->get( 'site.initializer' ) );
 		$this->assertInstanceOf( Container::class, $plugin->container() );
+	}
+
+	/**
+	 * The logger minimum level and retention days come from the stored settings.
+	 */
+	public function test_logger_and_retention_use_stored_settings() {
+		Functions\when( 'get_option' )->justReturn(
+			array(
+				'log_level'      => 'error',
+				'retention_days' => 90,
+			)
+		);
+		$plugin = new Plugin();
+		$plugin->boot( new Requirements( new FakeEnvironment() ) );
+
+		$level = new \ReflectionProperty( Logger::class, 'min_level' );
+		$level->setAccessible( true );
+		$days = new \ReflectionProperty( \SmartPaymentRecovery\Logging\RetentionCleanup::class, 'retention_days' );
+		$days->setAccessible( true );
+
+		$this->assertSame( 'error', $level->getValue( $plugin->container()->get( 'logger' ) ) );
+		$this->assertSame( 90, $days->getValue( $plugin->container()->get( 'retention' ) ) );
+		$this->assertInstanceOf( \SmartPaymentRecovery\Admin\Settings::class, $plugin->container()->get( 'settings' ) );
 	}
 
 	/**
@@ -143,7 +170,7 @@ class PluginTest extends TestCase {
 
 		Actions\expectDone( 'wcspr_booted' )->once();
 		Actions\expectAdded( 'admin_notices' )->once();
-		Actions\expectAdded( 'admin_init' )->once();
+		Actions\expectAdded( 'admin_init' )->twice();
 		Actions\expectAdded( 'wp_initialize_site' )->once();
 
 		try {
@@ -173,7 +200,7 @@ class PluginTest extends TestCase {
 		// Registration order: requirements.notice, migrator (throws first time), site.initializer.
 		Actions\expectAdded( 'admin_notices' )->once();
 		Actions\expectAdded( 'wp_initialize_site' )->once();
-		Actions\expectAdded( 'admin_init' )->twice()->whenHappen(
+		Actions\expectAdded( 'admin_init' )->times( 3 )->whenHappen(
 			static function () use ( &$fail ) {
 				if ( $fail ) {
 					throw new \RuntimeException( 'register failed' );

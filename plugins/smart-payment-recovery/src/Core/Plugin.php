@@ -8,6 +8,7 @@
 namespace SmartPaymentRecovery\Core;
 
 use SmartPaymentRecovery\Admin\RequirementsNotice;
+use SmartPaymentRecovery\Admin\Settings;
 use SmartPaymentRecovery\Database\LogRepository;
 use SmartPaymentRecovery\Database\Migrator;
 use SmartPaymentRecovery\Database\SiteInitializer;
@@ -155,17 +156,19 @@ final class Plugin {
 
 				return new LogRepository( $wpdb );
 			},
-			// Task 8 wires the minimum level and retention days from settings.
+			'settings'            => static function () {
+				return new Settings();
+			},
 			'logger'              => static function ( Container $container ) {
 				return new Logger(
 					$container->get( 'log.repository' ),
 					$container->get( 'redactor' ),
-					'warning',
+					(string) $container->get( 'settings' )->get( 'log_level' ),
 					$container->get( 'logger.fallback' )
 				);
 			},
 			'retention'           => static function ( Container $container ) {
-				return new RetentionCleanup( $container->get( 'log.repository' ), $container->get( 'logger' ), 30 );
+				return new RetentionCleanup( $container->get( 'log.repository' ), $container->get( 'logger' ), (int) $container->get( 'settings' )->get( 'retention_days' ) );
 			},
 			'migrator'            => static function ( Container $container ) {
 				global $wpdb;
