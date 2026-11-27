@@ -17,6 +17,8 @@ use SmartPaymentRecovery\Database\EventRepository;
 use SmartPaymentRecovery\Database\LogRepository;
 use SmartPaymentRecovery\Database\Migrator;
 use SmartPaymentRecovery\Database\SiteInitializer;
+use SmartPaymentRecovery\Detection\EventFactory;
+use SmartPaymentRecovery\Detection\WcsListener;
 use SmartPaymentRecovery\Logging\FallbackLogger;
 use SmartPaymentRecovery\Logging\Logger;
 use SmartPaymentRecovery\Logging\LoggerInterface;
@@ -182,6 +184,18 @@ final class Plugin {
 				}
 
 				return new AuditRepository( self::database(), self::logger_from( $container ), $redactor );
+			},
+			'detection.listener'  => static function ( Container $container ) {
+				$events   = $container->get( 'event.repository' );
+				$attempts = $container->get( 'attempt.repository' );
+				$audit    = $container->get( 'audit.repository' );
+				$redactor = $container->get( 'redactor' );
+
+				if ( ! $events instanceof EventRepository || ! $attempts instanceof AttemptRepository || ! $audit instanceof AuditRepository || ! $redactor instanceof Redactor ) {
+					throw new \LogicException( 'The repositories and redactor are required by the detection listener.' );
+				}
+
+				return new WcsListener( $events, $attempts, $audit, new EventFactory( $redactor ), self::logger_from( $container ) );
 			},
 			'settings'            => static function () {
 				return new Settings();
