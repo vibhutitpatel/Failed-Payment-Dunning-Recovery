@@ -787,4 +787,138 @@ X' ]
 			$this->assertSame( 'a ' . $input . ' b', $this->redactor->redact_text( "a\xC2\xA0" . $input . "\xE2\x80\x89b" ) );
 		}
 	}
+
+	/**
+	 * Many large digit-heavy strings stay within the byte budget.
+	 *
+	 * @group performance
+	 */
+	public function test_many_large_strings_are_fast() {
+		$ctx = array_fill( 0, 160, str_repeat( '1234567890123 ', 4681 ) );
+
+		$start = microtime( true );
+		$out   = $this->redactor->redact_context( $ctx );
+		$time  = microtime( true ) - $start;
+
+		$this->assertLessThan( 2.0, $time );
+		$this->assertCount( 160, $out );
+		$this->assertSame( '[TRUNCATED]', $out[159] );
+	}
+
+	/**
+	 * A card straddling the byte-budget cut does not survive.
+	 */
+	public function test_card_straddling_the_byte_budget_is_dropped() {
+		$filler = Redactor::MAX_CONTEXT_BYTES - 3 * Redactor::MAX_TEXT_BYTES - 30000;
+		// Shifts 0 to 19 put the budget cut on every position inside the 19-byte card.
+		for ( $shift = 0; $shift < 20; $shift++ ) {
+			$ctx = array(
+				str_repeat( 'a', Redactor::MAX_TEXT_BYTES ),
+				str_repeat( 'a', Redactor::MAX_TEXT_BYTES ),
+				str_repeat( 'a', Redactor::MAX_TEXT_BYTES ),
+				str_repeat( 'a', 30000 ),
+				str_repeat( 'b', $filler - $shift ) . '4242 4242 4242 4242 tail',
+			);
+			$out = $this->redactor->redact_context( $ctx );
+			$this->assertStringEndsWith( '…[TRUNCATED]', $out[4], 'shift ' . $shift );
+			$this->assertFalse( $this->has_luhn_run( $out[4] ), 'shift ' . $shift );
+			$this->assertStringNotContainsString( '4242', $out[4], 'shift ' . $shift );
+		}
+	}
+
+	/**
+	 * A payload just under the byte budget is only redacted, never cut.
+	 */
+	public function test_payload_under_byte_budget_is_not_cut() {
+		$card = 'pay 4242 4242 4242 4242 ';
+		$ctx  = array( $card . str_repeat( 'a', 52428 - strlen( $card ) ) );
+		for ( $i = 1; $i < 5; $i++ ) {
+			$ctx[] = str_repeat( 'a', 52428 );
+		}
+		$out = $this->redactor->redact_context( $ctx );
+		$this->assertSame( 'pay [REDACTED_CARD] ' . str_repeat( 'a', 52428 - strlen( $card ) ), $out[0] );
+		for ( $i = 1; $i < 5; $i++ ) {
+			$this->assertSame( $ctx[ $i ], $out[ $i ] );
+		}
+	}
+
+	/**
+	 * A payload just over the byte budget gets the cut marker.
+	 */
+	public function test_payload_over_byte_budget_is_cut() {
+		$ctx = array_fill( 0, 5, str_repeat( 'a', 52429 ) );
+		$out = $this->redactor->redact_context( $ctx );
+		for ( $i = 0; $i < 4; $i++ ) {
+			$this->assertSame( $ctx[ $i ], $out[ $i ] );
+		}
+		$this->assertSame( str_repeat( 'a', 52428 ) . '…[TRUNCATED]', $out[4] );
+	}
+
+	/**
+	 * After the byte budget is spent strings are truncated and numbers are still redacted.
+	 */
+	public function test_spent_byte_budget_truncates_strings_and_redacts_numbers() {
+		$ctx = array_fill( 0, 4, str_repeat( 'a', Redactor::MAX_TEXT_BYTES ) );
+
+		$ctx['note']   = 'hello';
+		$ctx['num']    = 4242424242424242;
+		$ctx['small']  = 5;
+		$ctx['nested'] = array(
+			's' => 'x',
+			'n' => 4242424242424242,
+		);
+		$out           = $this->redactor->redact_context( $ctx );
+		$this->assertSame( '[TRUNCATED]', $out['note'] );
+		$this->assertSame( '[REDACTED_CARD]', $out['num'] );
+		$this->assertSame( 5, $out['small'] );
+		$this->assertSame( '[TRUNCATED]', $out['nested']['s'] );
+		$this->assertSame( '[REDACTED_CARD]', $out['nested']['n'] );
+	}
+
+	/**
+	 * Card-number keys are still replaced after the byte budget is spent.
+	 */
+	public function test_spent_byte_budget_still_redacts_card_keys() {
+		$ctx                       = array_fill( 0, 4, str_repeat( 'a', Redactor::MAX_TEXT_BYTES ) );
+		$ctx['x 4242424242424242'] = 1;
+		$out                       = $this->redactor->redact_context( $ctx );
+		$this->assertSame( 1, $out['x [REDACTED_CARD]'] );
+	}
+
+	/**
+	 * After the byte budget is spent, long keys are not scanned and their values are masked.
+	 */
+	public function test_spent_byte_budget_masks_long_keys() {
+		$ctx = array_fill( 0, 4, str_repeat( 'a', Redactor::MAX_TEXT_BYTES ) );
+
+		$ctx[ str_repeat( 'k', 100 ) . ' 4242 4242 4242 4242' ] = 'secret value';
+		$ctx[ str_repeat( '4242 ', 40 ) ]                       = 'other';
+		$out = $this->redactor->redact_context( $ctx );
+		$this->assertCount( 6, $out );
+		foreach ( array_slice( $out, 4, 2, true ) as $key => $value ) {
+			$this->assertSame( '[REDACTED]', $value );
+			$this->assertStringNotContainsString( '4242', (string) $key );
+			$this->assertLessThanOrEqual( Redactor::SPENT_KEY_BYTES + 20, strlen( (string) $key ) );
+		}
+	}
+
+	/**
+	 * Long digit-heavy keys after the budget is spent stay cheap.
+	 *
+	 * @group performance
+	 */
+	public function test_many_long_keys_after_budget_are_fast() {
+		$key = str_repeat( '1234567890123 ', 428 );
+		$ctx = array( str_repeat( 'a', Redactor::MAX_CONTEXT_BYTES ) );
+		for ( $i = 0; $i < 9; $i++ ) {
+			$sub = array();
+			for ( $j = 0; $j < 999; $j++ ) {
+				$sub[ $key . $j ] = $j;
+			}
+			$ctx[] = $sub;
+		}
+		$start = microtime( true );
+		$this->redactor->redact_context( $ctx );
+		$this->assertLessThan( 2.0, microtime( true ) - $start );
+	}
 }

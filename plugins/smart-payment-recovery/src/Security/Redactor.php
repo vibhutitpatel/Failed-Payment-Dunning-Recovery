@@ -44,6 +44,22 @@ final class Redactor {
 	const MAX_TOTAL_ENTRIES = 10000;
 
 	/**
+	 * Luhn doubled value of each digit (2d, minus 9 when above 9).
+	 */
+	const LUHN_DOUBLE = array( 0, 2, 4, 6, 8, 1, 3, 5, 7, 9 );
+
+	/**
+	 * Maximum string bytes (values and string keys, after normalizing) examined per
+	 * redact_context() call. Later string values become "[TRUNCATED]".
+	 */
+	const MAX_CONTEXT_BYTES = 262144;
+
+	/**
+	 * Bytes of each string key still examined once the byte budget is spent.
+	 */
+	const SPENT_KEY_BYTES = 64;
+
+	/**
 	 * Unicode space sequences (NBSP, U+2000 to U+200A, narrow NBSP) mapped to an ASCII space.
 	 */
 	const UNICODE_SPACES = array(
@@ -84,7 +100,38 @@ final class Redactor {
 	 * @return string
 	 */
 	public function redact_text( string $text ): string {
-		$text = $this->cap( $this->normalize( $text ) );
+		return $this->redact_normalized( $this->normalize( $text ), self::MAX_TEXT_BYTES );
+	}
+
+	/**
+	 * Redact one string against the shared byte budget of a redact_context() call.
+	 *
+	 * The full normalized length is charged. Text beyond the remaining budget is cut span-safely;
+	 * once the budget is spent the value is not examined at all.
+	 *
+	 * @param string $text  Raw text.
+	 * @param int    $bytes Bytes left for this call, shared by reference.
+	 * @return string
+	 */
+	private function redact_budgeted( string $text, int &$bytes ): string {
+		if ( $bytes <= 0 ) {
+			return '[TRUNCATED]';
+		}
+		$text   = $this->normalize( $text );
+		$limit  = min( self::MAX_TEXT_BYTES, $bytes );
+		$bytes -= strlen( $text );
+		return $this->redact_normalized( $text, $limit );
+	}
+
+	/**
+	 * Cap and redact text that has already been normalized.
+	 *
+	 * @param string $text  Normalized text.
+	 * @param int    $limit Maximum bytes examined (at least 1).
+	 * @return string
+	 */
+	private function redact_normalized( string $text, int $limit ): string {
+		$text = $this->cap( $text, $limit );
 		$text = (string) preg_replace( self::SECRET_PATTERNS, '[REDACTED_SECRET]', $text );
 
 		return (string) preg_replace_callback(
@@ -120,14 +167,15 @@ final class Redactor {
 	/**
 	 * Truncate overlong text without splitting a digit span or a UTF-8 character.
 	 *
-	 * @param string $text Raw text.
+	 * @param string $text  Raw text.
+	 * @param int    $limit Maximum bytes kept (at least 1).
 	 * @return string
 	 */
-	private function cap( string $text ): string {
-		if ( strlen( $text ) <= self::MAX_TEXT_BYTES ) {
+	private function cap( string $text, int $limit ): string {
+		if ( strlen( $text ) <= $limit ) {
 			return $text;
 		}
-		$cut = self::MAX_TEXT_BYTES;
+		$cut = $limit;
 		// A span crossing the boundary is dropped entirely (digits and joining separators).
 		if ( 1 === preg_match( '/[0-9 -]/', $text[ $cut - 1 ] ) && 1 === preg_match( '/[0-9 -]/', $text[ $cut ] ) ) {
 			while ( $cut > 0 && 1 === preg_match( '/[0-9 -]/', $text[ $cut - 1 ] ) ) {
@@ -151,14 +199,24 @@ final class Redactor {
 	 * @return string
 	 */
 	private function redact_span( string $span ): string {
-		$parts  = preg_split( '/([ -]{1,3})/', $span, -1, PREG_SPLIT_DELIM_CAPTURE );
-		$parts  = false === $parts ? array( $span ) : $parts;
-		$pa     = array( 0 );
-		$pb     = array( 0 );
-		$long   = array( 0 );
-		$owner  = array();
-		$total  = 0;
-		$groups = array();
+		$parts    = preg_split( '/([ -]{1,3})/', $span, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$parts    = false === $parts ? array( $span ) : $parts;
+		$pa       = array( 0 );
+		$pb       = array( 0 );
+		$long     = array( 0 );
+		$owner    = array();
+		$total    = 0;
+		$sum_a    = 0;
+		$sum_b    = 0;
+		$sum_long = 0;
+		$groups   = array();
+		$has_long = false;
+		foreach ( $parts as $index => $part ) {
+			if ( 0 === $index % 2 && strlen( $part ) > 19 ) {
+				$has_long = true;
+				break;
+			}
+		}
 		foreach ( $parts as $index => $part ) {
 			if ( 0 !== $index % 2 ) {
 				continue;
@@ -169,12 +227,20 @@ final class Redactor {
 			$groups[] = $part;
 			for ( $i = 0; $i < $length; $i++ ) {
 				$digit  = (int) $part[ $i ];
-				$double = $digit * 2 > 9 ? $digit * 2 - 9 : $digit * 2;
-				$even   = 0 === $total % 2;
-
-				$pa[]    = $pa[ $total ] + ( $even ? $double : $digit );
-				$pb[]    = $pb[ $total ] + ( $even ? $digit : $double );
-				$long[]  = $long[ $total ] + $is_long;
+				$double = self::LUHN_DOUBLE[ $digit ];
+				if ( 0 === ( $total & 1 ) ) {
+					$sum_a += $double;
+					$sum_b += $digit;
+				} else {
+					$sum_a += $digit;
+					$sum_b += $double;
+				}
+				if ( $has_long ) {
+					$sum_long += $is_long;
+					$long[]    = $sum_long;
+				}
+				$pa[]    = $sum_a;
+				$pb[]    = $sum_b;
 				$owner[] = $group;
 				++$total;
 			}
@@ -184,16 +250,32 @@ final class Redactor {
 		}
 
 		$covered = array();
+		// Groups run_low..run_high are all covered (contiguous run ending at the highest covered group).
+		$run_low  = -1;
+		$run_high = -1;
 		for ( $end = 13; $end <= $total; $end++ ) {
-			$sums = 1 === ( $end - 1 ) % 2 ? $pa : $pb;
-			for ( $len = 13; $len <= 19 && $len <= $end; $len++ ) {
-				$begin = $end - $len;
-				if ( $long[ $end ] - $long[ $begin ] > 0 || 0 !== ( $sums[ $end ] - $sums[ $begin ] ) % 10 ) {
+			$first = $end > 19 ? $end - 19 : 0;
+			$last  = $owner[ $end - 1 ];
+			if ( $run_low >= 0 && $owner[ $first ] >= $run_low && $last <= $run_high ) {
+				// Every group a window ending here could touch is already covered.
+				continue;
+			}
+			$sums     = 1 === ( $end - 1 ) % 2 ? $pa : $pb;
+			$sum_end  = $sums[ $end ];
+			$long_end = $has_long ? $long[ $end ] : 0;
+			// Longest window first: it covers every group a shorter valid window ending here would.
+			for ( $begin = $first; $begin <= $end - 13; $begin++ ) {
+				if ( 0 !== ( $sum_end - $sums[ $begin ] ) % 10 || ( $has_long && $long_end - $long[ $begin ] > 0 ) ) {
 					continue;
 				}
-				for ( $g = $owner[ $begin ]; $g <= $owner[ $end - 1 ]; $g++ ) {
+				$low = $owner[ $begin ];
+				for ( $g = $low; $g <= $last; $g++ ) {
 					$covered[ $g ] = true;
 				}
+				// $last never decreases, so it is always the new highest covered group.
+				$run_low  = ( $run_low >= 0 && $low <= $run_high + 1 ) ? min( $run_low, $low ) : $low;
+				$run_high = $last;
+				break;
 			}
 		}
 		if ( empty( $covered ) ) {
@@ -223,7 +305,8 @@ final class Redactor {
 	 */
 	public function redact_context( array $context ): array {
 		$budget = self::MAX_TOTAL_ENTRIES;
-		return $this->walk( $context, $this->key_pattern(), 0, $budget );
+		$bytes  = self::MAX_CONTEXT_BYTES;
+		return $this->walk( $context, $this->key_pattern(), 0, $budget, $bytes );
 	}
 
 	/**
@@ -233,9 +316,10 @@ final class Redactor {
 	 * @param string       $pattern Sensitive key regex.
 	 * @param int          $depth   Current depth.
 	 * @param int          $budget  Pairs left for this redact_context() call, shared by reference.
+	 * @param int          $bytes   String bytes left for this call, shared by reference.
 	 * @return array<mixed>
 	 */
-	private function walk( array $data, string $pattern, int $depth, int &$budget ): array {
+	private function walk( array $data, string $pattern, int $depth, int &$budget, int &$bytes ): array {
 		$out   = array();
 		$next  = array();
 		$count = 0;
@@ -251,36 +335,62 @@ final class Redactor {
 			}
 			--$budget;
 			++$count;
-			if ( is_string( $key ) && 1 === preg_match( $pattern, $key ) ) {
+			$sensitive = false;
+			if ( is_string( $key ) ) {
+				// Once the byte budget is spent a long key is not scanned: it is treated as sensitive.
+				$sensitive = ( $bytes <= 0 && strlen( $key ) > self::SPENT_KEY_BYTES ) || 1 === preg_match( $pattern, $key );
+			}
+			$clean = $this->clean_key( $key, $bytes );
+			if ( $sensitive ) {
 				$redacted = '[REDACTED]';
 			} elseif ( is_array( $value ) ) {
-				$redacted = $depth + 1 >= self::MAX_DEPTH ? '[TRUNCATED]' : $this->walk( $value, $pattern, $depth + 1, $budget );
+				$redacted = $depth + 1 >= self::MAX_DEPTH ? '[TRUNCATED]' : $this->walk( $value, $pattern, $depth + 1, $budget, $bytes );
 			} elseif ( is_object( $value ) ) {
 				$redacted = get_class( $value );
 			} elseif ( is_string( $value ) ) {
-				$redacted = $this->redact_text( $value );
+				$redacted = $this->redact_budgeted( $value, $bytes );
 			} elseif ( is_int( $value ) || is_float( $value ) ) {
 				$redacted = $this->redact_number( $value );
 			} else {
 				$redacted = $value;
 			}
-			$out = $this->put( $out, $key, $redacted, $next );
+			$out = $this->put( $out, $clean, $redacted, $next );
 		}
 		return $out;
 	}
 
 	/**
-	 * Store a value under a sanitized key, never overwriting an existing entry.
+	 * Sanitize one key, charging string keys to the byte budget.
+	 *
+	 * @param int|string $key   Original key.
+	 * @param int        $bytes String bytes left for this call, shared by reference.
+	 * @return string
+	 */
+	private function clean_key( $key, int &$bytes ): string {
+		if ( is_int( $key ) ) {
+			// At most 20 bytes, so always fully redacted.
+			return $this->redact_text( (string) $key );
+		}
+		if ( $bytes > 0 ) {
+			return $this->redact_budgeted( $key, $bytes );
+		}
+		// Budget spent: a key must still exist, so only a short span-safe prefix is examined.
+		// Normalizing maps at most 3 bytes to 1, so this raw prefix still gives the cap more than
+		// SPENT_KEY_BYTES whole normalized bytes to cut at when the key is longer.
+		$prefix = substr( $key, 0, 3 * ( self::SPENT_KEY_BYTES + 2 ) );
+		return $this->redact_normalized( $this->normalize( $prefix ), self::SPENT_KEY_BYTES );
+	}
+
+	/**
+	 * Store a value under an already sanitized key, never overwriting an existing entry.
 	 *
 	 * @param array<mixed> $out   Output so far.
-	 * @param int|string   $key   Original key.
+	 * @param string       $clean Sanitized key.
 	 * @param mixed        $value Redacted value.
 	 * @param array<mixed> $next  Next suffix to try per base key (keeps collisions linear).
 	 * @return array<mixed>
 	 */
-	private function put( array $out, $key, $value, array &$next ): array {
-		$original  = (string) $key;
-		$clean     = $this->redact_text( $original );
+	private function put( array $out, string $clean, $value, array &$next ): array {
 		$candidate = $clean;
 		if ( array_key_exists( $candidate, $out ) ) {
 			$n = isset( $next[ $clean ] ) ? $next[ $clean ] : 2;
