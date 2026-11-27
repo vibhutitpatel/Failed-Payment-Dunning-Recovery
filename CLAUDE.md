@@ -7,9 +7,9 @@ It is the source of truth for features.
 
 ## Status
 
-- Phase 1 (audit and architecture): **in progress**. **No feature code until the user approves the
-  development plan.** See `docs/ENVIRONMENT_READINESS.md`.
-- Open architecture decisions (must be resolved before Phase 2), recorded below once decided.
+- Phase 1 done.
+- Phase 2 (Free foundation) implemented and reviewed on branch `feature/phase-2-foundation`, not merged;
+  integration and activation unverified, see `docs/phase-2-report.md`.
 
 ## Architecture decisions
 
@@ -19,29 +19,26 @@ It is the source of truth for features.
 | AD-2 | **WCS owns retry charging**; we configure WCS retry rules via filters and handle detection, comms, grace, reports | **decided 2026-11-27** |
 | AD-3 | PHP **7.4+**, WP **6.5+**; WC/WCS minimums = versions actually tested | **decided 2026-11-27** |
 | AD-4 | Name "Smart Payment Recovery for WooCommerce", slug/text domain `smart-payment-recovery` (Pro: `smart-payment-recovery-pro`) | **decided 2026-11-27** |
-| AD-5 | Repo layout: monorepo with both plugins (below, with new slugs) | proposed |
+| AD-5 | Repo layout: monorepo with both plugins (below, with new slugs) | **decided 2026-11-27** |
 
 Full design: `docs/superpowers/specs/2026-11-27-smart-payment-recovery-architecture-design.md`.
 The slugs/namespace in the layout below are superseded by that design (`SmartPaymentRecovery\`).
 
-## Proposed repository layout (AD-5, pending approval)
+## Repository layout (AD-5)
 
 ```
 /                                   repo root (git)
 ├─ CLAUDE.md, master-prompt.docx, docs/
 ├─ plugins/
-│  ├─ wc-smart-payment-recovery/        FREE  (WordPress.org)
-│  │  ├─ wc-smart-payment-recovery.php  bootstrap only
-│  │  ├─ src/   (PSR-4: WCSmartPaymentRecovery\)
-│  │  │   Admin/ Core/ Database/ Detection/ Retry/ Email/ Gateways/ Reports/ Rest/ Security/ Logging/ Privacy/
-│  │  ├─ assets/{css,js}/  templates/  languages/  readme.txt  uninstall.php
-│  └─ wc-smart-payment-recovery-pro/    PRO   (private ZIP)
-│     ├─ wc-smart-payment-recovery-pro.php
-│     └─ src/   (PSR-4: WCSmartPaymentRecovery\Pro\)
-│         Licensing/ Updater/ SmartRetry/ CardExpiry/ AI/ Messaging/ Integrations/ Analytics/ ABTesting/ Winback/ SaveOffers/ Alerts/
-├─ tests/{Unit,Integration,Security,e2e}/
-├─ bin/   build-zips, install-wp-tests
-└─ composer.json, phpcs.xml.dist, phpstan.neon.dist, phpunit.xml.dist, package.json
+│  ├─ smart-payment-recovery/           FREE  (WordPress.org)
+│  │  ├─ smart-payment-recovery.php     bootstrap only
+│  │  ├─ autoload.php, uninstall.php, readme.txt
+│  │  ├─ src/{Admin,Core,Database,Logging,Security}/   (PSR-4: SmartPaymentRecovery\)
+│  │  ├─ templates/admin/
+│  │  └─ assets/{css,js}/
+│  └─ smart-payment-recovery-pro/       PRO   not yet created (Phase 4)
+├─ tests/{Unit,Integration,phpstan}/
+└─ composer.json, phpcs.xml.dist, phpstan.neon.dist, phpunit.xml.dist
 ```
 
 ## Skills — use automatically
@@ -110,6 +107,7 @@ composer install
 composer lint            # PHPCS
 composer analyze         # PHPStan
 composer test            # PHPUnit (unit + integration)
+composer test:perf       # performance group (Xdebug off)
 npm run test:e2e         # Playwright against a LOCAL test site
 ```
 (Scripts are created in Phase 2 — names are fixed now.)
