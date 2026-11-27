@@ -1,6 +1,9 @@
 <?php
 /**
- * Base class for integration tests.
+ * Base class for integration tests when WordPress is not loaded.
+ *
+ * With the WP test suite loaded, tests/Integration/bootstrap.php aliases this name to WP_UnitTestCase
+ * before the autoloader gets here, so this file is only used to skip.
  *
  * @package SmartPaymentRecovery
  */
@@ -10,7 +13,7 @@ namespace SmartPaymentRecovery\Tests\Integration;
 use Yoast\PHPUnitPolyfills\TestCases\TestCase as PolyfillTestCase;
 
 /**
- * Skips every test when the WordPress test suite is not loaded.
+ * Skips every test because the WordPress test suite is not loaded.
  */
 abstract class IntegrationTestCase extends PolyfillTestCase {
 
@@ -19,8 +22,6 @@ abstract class IntegrationTestCase extends PolyfillTestCase {
 	 */
 	protected function set_up() {
 		parent::set_up();
-		if ( ! function_exists( 'add_action' ) || ! defined( 'ABSPATH' ) ) {
-			$this->markTestSkipped( 'WP_TESTS_DIR not set' );
-		}
+		$this->markTestSkipped( 'WP_TESTS_DIR not set or the WordPress test suite did not load.' );
 	}
 }

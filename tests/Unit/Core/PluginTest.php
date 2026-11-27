@@ -160,6 +160,47 @@ class PluginTest extends TestCase {
 	}
 
 	/**
+	 * A register() that throws leaves the plugin unbooted. Retry skips services already registered and then fires wcspr_booted once.
+	 */
+	public function test_register_failure_is_not_booted_and_retry_does_not_reregister() {
+		$requirements = new Requirements( new FakeEnvironment() );
+		$plugin       = new Plugin();
+		$fail         = true;
+		$booted_fired = 0;
+
+		// Registration order: requirements.notice, migrator (throws first time), site.initializer.
+		Actions\expectAdded( 'admin_notices' )->once();
+		Actions\expectAdded( 'wp_initialize_site' )->once();
+		Actions\expectAdded( 'admin_init' )->twice()->whenHappen(
+			static function () use ( &$fail ) {
+				if ( $fail ) {
+					throw new \RuntimeException( 'register failed' );
+				}
+			}
+		);
+		Actions\expectDone( 'wcspr_booted' )->once()->whenHappen(
+			static function () use ( &$booted_fired ) {
+				++$booted_fired;
+			}
+		);
+
+		try {
+			$plugin->boot( $requirements );
+			$this->fail( 'boot() should have thrown from register().' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertSame( 'register failed', $e->getMessage() );
+		}
+
+		$this->assertSame( 0, $booted_fired, 'wcspr_booted must not fire after a failed boot.' );
+
+		$fail = false;
+		$plugin->boot( $requirements );
+		$plugin->boot( $requirements );
+
+		$this->assertSame( 1, $booted_fired );
+	}
+
+	/**
 	 * The shared instance is stable.
 	 */
 	public function test_instance_is_shared() {

@@ -9,6 +9,7 @@ namespace SmartPaymentRecovery\Tests\Integration;
 
 use SmartPaymentRecovery\Core\Activator;
 use SmartPaymentRecovery\Database\Schema;
+use SmartPaymentRecovery\Database\SiteInitializer;
 
 /**
  * Creates real tables, so it needs WP_TESTS_DIR; the base class skips otherwise.
@@ -57,7 +58,7 @@ class ActivationTest extends IntegrationTestCase {
 	/**
 	 * Clean up after each test.
 	 */
-	protected function tear_down() {
+	public function tear_down() {
 		if ( function_exists( 'is_multisite' ) && is_multisite() ) {
 			foreach ( $this->created_blogs as $blog_id ) {
 				switch_to_blog( $blog_id );
@@ -122,8 +123,8 @@ class ActivationTest extends IntegrationTestCase {
 		update_site_option( 'active_sitewide_plugins', $sitewide );
 
 		try {
-			// Boot so SiteInitializer is hooked, as it is on a normal request.
-			\SmartPaymentRecovery\Core\Plugin::instance()->container()->get( 'site.initializer' )->register();
+			// Hook SiteInitializer as Plugin::boot() does on a normal request (the plugin may not boot without WooCommerce).
+			( new SiteInitializer( array( Activator::class, 'activate_site' ) ) )->register();
 
 			$blog_id               = (int) self::factory()->blog->create();
 			$this->created_blogs[] = $blog_id;

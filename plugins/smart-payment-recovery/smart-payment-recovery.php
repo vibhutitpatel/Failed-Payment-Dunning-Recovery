@@ -51,7 +51,12 @@ add_action(
 		}
 
 		// Boot registers the notice as a service, so soft warnings such as missing Subscriptions still show.
-		\SmartPaymentRecovery\Core\Plugin::instance()->boot( $requirements );
+		// A failure is logged and shown as an admin notice instead of fataling every request.
+		( new \SmartPaymentRecovery\Core\BootGuard( new \SmartPaymentRecovery\Logging\FallbackLogger() ) )->run(
+			static function () use ( $requirements ) {
+				\SmartPaymentRecovery\Core\Plugin::instance()->boot( $requirements );
+			}
+		);
 	},
 	20
 );
