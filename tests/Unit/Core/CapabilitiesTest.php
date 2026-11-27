@@ -265,4 +265,49 @@ class CapabilitiesTest extends TestCase {
 			$this->roles['administrator']->capabilities
 		);
 	}
+
+	/**
+	 * WooCommerce's WC_Admin::prevent_admin_access() redirects users without edit_posts, manage_woocommerce or
+	 * view_admin_dashboard, so the support role gets view_admin_dashboard. No other role is touched.
+	 */
+	public function test_support_role_gets_admin_dashboard_access_only() {
+		Capabilities::grant();
+		Capabilities::grant();
+
+		$this->assertTrue( $this->roles['wcspr_support']->capabilities['view_admin_dashboard'] );
+		$this->assertArrayNotHasKey( 'view_admin_dashboard', $this->roles['administrator']->capabilities );
+		$this->assertArrayNotHasKey( 'view_admin_dashboard', $this->roles['shop_manager']->capabilities );
+	}
+
+	/**
+	 * The support role also gets the cap when it already existed before this version.
+	 */
+	public function test_existing_support_role_gets_admin_dashboard_access() {
+		$this->roles['wcspr_support'] = new FakeRole(
+			array(
+				'read'                => true,
+				'wcspr_view_recovery' => true,
+			)
+		);
+
+		Capabilities::grant();
+
+		$this->assertSame( array(), $this->added );
+		$this->assertTrue( $this->roles['wcspr_support']->capabilities['view_admin_dashboard'] );
+	}
+
+	/**
+	 * Revoke removes view_admin_dashboard from the support role only; another role that holds it keeps it.
+	 */
+	public function test_revoke_removes_admin_dashboard_access_from_support_role_only() {
+		$this->roles['editor'] = new FakeRole( array( 'view_admin_dashboard' => true ) );
+		Capabilities::grant();
+		$support = $this->roles['wcspr_support'];
+
+		Capabilities::revoke();
+
+		$this->assertArrayNotHasKey( 'view_admin_dashboard', $support->capabilities );
+		$this->assertSame( array( 'view_admin_dashboard' => true ), $this->roles['editor']->capabilities );
+		$this->assertSame( array( 'wcspr_support' ), $this->removed );
+	}
 }

@@ -220,6 +220,9 @@ final class Plugin {
 			'site.initializer'    => static function () {
 				return new SiteInitializer( array( Activator::class, 'activate_site' ) );
 			},
+			'role.sync'           => static function () {
+				return new RoleSync();
+			},
 		);
 	}
 }

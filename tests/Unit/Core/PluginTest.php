@@ -34,7 +34,7 @@ class PluginTest extends TestCase {
 	 *
 	 * @var string[]
 	 */
-	private const REGISTRABLE = array( 'requirements.notice', 'migrator', 'site.initializer', 'retention', 'settings', 'admin.menu' );
+	private const REGISTRABLE = array( 'requirements.notice', 'migrator', 'site.initializer', 'role.sync', 'retention', 'settings', 'admin.menu' );
 
 	/**
 	 * Previous wpdb global.
@@ -148,6 +148,7 @@ class PluginTest extends TestCase {
 					'notice'   => has_action( 'admin_notices', array( $plugin->container()->get( 'requirements.notice' ), 'render' ) ),
 					'migrate'  => has_action( 'admin_init', array( $plugin->container()->get( 'migrator' ), 'handle_admin_init' ) ),
 					'new_site' => has_action( 'wp_initialize_site', array( $plugin->container()->get( 'site.initializer' ), 'on_new_site' ) ),
+					'wc_roles' => has_action( 'woocommerce_installed', array( $plugin->container()->get( 'role.sync' ), 'on_woocommerce_installed' ) ),
 				);
 			}
 		);

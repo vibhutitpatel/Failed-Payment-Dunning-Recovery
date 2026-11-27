@@ -20,6 +20,15 @@ final class Capabilities {
 	const SUPPORT_ROLE = 'wcspr_support';
 
 	/**
+	 * WooCommerce's admin-access capability, held only by the support role.
+	 *
+	 * WC_Admin::prevent_admin_access() redirects any user without edit_posts, manage_woocommerce or
+	 * view_admin_dashboard away from wp-admin. Without it the support role could never reach the plugin page.
+	 * WooCommerce owns the capability name; this plugin adds it to, and removes it from, its own role only.
+	 */
+	const SUPPORT_ADMIN_ACCESS = 'view_admin_dashboard';
+
+	/**
 	 * Option holding the plugin settings array. Task 8's Settings class reuses this.
 	 */
 	const SETTINGS_OPTION = 'wcspr_settings';
@@ -107,7 +116,7 @@ final class Capabilities {
 
 	/**
 	 * Create the support role if missing, then add and remove plugin capabilities to match the matrix.
-	 * Idempotent; safe to call again after settings change.
+	 * The support role also gets SUPPORT_ADMIN_ACCESS. Idempotent; safe to call again after settings change.
 	 *
 	 * @return void
 	 */
@@ -140,10 +149,17 @@ final class Capabilities {
 				}
 			}
 		}
+
+		$support = get_role( self::SUPPORT_ROLE );
+
+		if ( null !== $support ) {
+			$support->add_cap( self::SUPPORT_ADMIN_ACCESS );
+		}
 	}
 
 	/**
 	 * Remove every wcspr_* capability except the wcspr_pro_* ones (owned by Pro) from every role and delete the support role.
+	 * SUPPORT_ADMIN_ACCESS is removed from the support role only; other roles that hold it keep it.
 	 *
 	 * @return void
 	 */
@@ -163,6 +179,12 @@ final class Capabilities {
 					$role->remove_cap( (string) $cap );
 				}
 			}
+		}
+
+		$support = get_role( self::SUPPORT_ROLE );
+
+		if ( null !== $support ) {
+			$support->remove_cap( self::SUPPORT_ADMIN_ACCESS );
 		}
 
 		remove_role( self::SUPPORT_ROLE );
