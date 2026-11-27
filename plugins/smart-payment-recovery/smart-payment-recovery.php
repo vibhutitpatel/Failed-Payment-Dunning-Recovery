@@ -1,0 +1,54 @@
+<?php
+/**
+ * Plugin Name:       Smart Payment Recovery for WooCommerce
+ * Plugin URI:        https://github.com/vibhuti-crescentek/Failed-Payment-Dunning-Recovery
+ * Description:       Detects failed WooCommerce subscription renewal payments, retries them safely and runs customer recovery communication.
+ * Version:           0.1.0
+ * Requires at least: 6.5
+ * Requires PHP:      7.4
+ * Requires Plugins:  woocommerce
+ * Author:            Smart Payment Recovery contributors
+ * License:           GPL-2.0-or-later
+ * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
+ * Text Domain:       smart-payment-recovery
+ *
+ * @package SmartPaymentRecovery
+ */
+
+// Guard against loading the plugin twice.
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+if ( defined( 'WCSPR_VERSION' ) ) {
+	return;
+}
+
+define( 'WCSPR_VERSION', '0.1.0' );
+define( 'WCSPR_FILE', __FILE__ );
+define( 'WCSPR_PATH', plugin_dir_path( __FILE__ ) );
+define( 'WCSPR_URL', plugin_dir_url( __FILE__ ) );
+
+require_once WCSPR_PATH . 'autoload.php';
+
+// Minimum versions live on the class so the requirements gate is testable without WordPress.
+define( 'WCSPR_MIN_PHP', \SmartPaymentRecovery\Core\Requirements::MIN_PHP );
+define( 'WCSPR_MIN_WP', \SmartPaymentRecovery\Core\Requirements::MIN_WP );
+
+add_action(
+	'plugins_loaded',
+	static function () {
+		$requirements = new \SmartPaymentRecovery\Core\Requirements( new \SmartPaymentRecovery\Core\WpEnvironment() );
+
+		// Always registered: it shows hard failures and soft warnings such as missing Subscriptions.
+		( new \SmartPaymentRecovery\Admin\RequirementsNotice( $requirements ) )->register();
+
+		if ( ! $requirements->can_boot() ) {
+			return;
+		}
+
+		// Task 3 boots the Plugin class here.
+	},
+	20
+);

@@ -40,8 +40,14 @@
 		<exclude-pattern>*/tests/*</exclude-pattern>
 	</rule>
 
-	<!-- Tests: PSR-4 class files, so WordPress file-naming rules do not apply. -->
+	<!-- Tests build and remove temp fixtures with direct filesystem calls. -->
+	<rule ref="WordPress.WP.AlternativeFunctions">
+		<exclude-pattern>*/tests/*</exclude-pattern>
+	</rule>
+
+	<!-- PSR-4 class files (src and tests), so WordPress file-naming rules do not apply. -->
 	<rule ref="WordPress.Files.FileName">
 		<exclude-pattern>*/tests/*</exclude-pattern>
+		<exclude-pattern>*/src/*</exclude-pattern>
 	</rule>
 </ruleset>
