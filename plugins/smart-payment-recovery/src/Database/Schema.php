@@ -15,7 +15,7 @@ final class Schema {
 	/**
 	 * Schema version. Bump when any statement changes.
 	 */
-	const VERSION = '2';
+	const VERSION = '3';
 
 	/**
 	 * Option holding the installed schema version.
@@ -28,12 +28,13 @@ final class Schema {
 	const TABLES = array( 'events', 'attempts', 'emails', 'audit', 'log' );
 
 	/**
-	 * Indexes added or relied on since version 2, by short table name. The migrator verifies them before it
+	 * Indexes added or relied on since version 2 (emails.event_template since version 3), by short table name. The migrator verifies them before it
 	 * stores the version, because dbDelta() can fail to add a KEY without any table going missing.
 	 */
 	const REQUIRED_INDEXES = array(
 		'events' => array( 'recovered_at', 'detected_at' ),
 		'log'    => array( 'created_at' ),
+		'emails' => array( 'event_template' ),
 	);
 
 	/**
@@ -129,7 +130,8 @@ final class Schema {
   error_code varchar(64) NOT NULL DEFAULT '',
   sent_at datetime NOT NULL,
   PRIMARY KEY  (id),
-  KEY event_id (event_id)
+  KEY event_id (event_id),
+  KEY event_template (event_id,template)
 ) {$charset_collate};",
 			"CREATE TABLE {$audit} (
   id bigint(20) unsigned NOT NULL AUTO_INCREMENT,

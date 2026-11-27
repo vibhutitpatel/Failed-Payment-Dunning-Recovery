@@ -36,6 +36,13 @@ final class InMemoryRecoveryDb {
 	public $audit = array();
 
 	/**
+	 * Email log rows by id.
+	 *
+	 * @var array<int, array<string, mixed>>
+	 */
+	public $emails = array();
+
+	/**
 	 * Called with the SQL before every statement runs. May throw or mutate the store to simulate races.
 	 *
 	 * @var callable|null
@@ -57,9 +64,18 @@ final class InMemoryRecoveryDb {
 		$this->recorder->on( 'query', array( $this, 'query' ) );
 		$this->recorder->on( 'get_var', array( $this, 'get_var' ) );
 		$this->recorder->on( 'get_row', array( $this, 'get_row' ) );
+		$this->recorder->on( 'get_results', array( $this, 'get_results' ) );
 		$this->recorder->on(
 			'insert',
 			function ( $table, $data ) {
+				if ( false !== strpos( $table, '_wcspr_emails' ) ) {
+					$id                              = count( $this->emails ) + 1;
+					$this->emails[ $id ]             = array_merge( array( 'id' => $id ), $data );
+					$this->recorder->db()->insert_id = $id;
+
+					return 1;
+				}
+
 				$this->audit[]                   = $data;
 				$this->recorder->db()->insert_id = count( $this->audit );
 
@@ -137,6 +153,47 @@ final class InMemoryRecoveryDb {
 			return null === $row ? null : (string) $row['attempt_no'];
 		}
 
+		$pattern = "/^SELECT COUNT\(\*\) FROM \S+ WHERE event_id = (\d+) AND template = '(\w+)' AND status = 'sent' AND error_code <> 'test'$/";
+
+		if ( 1 === preg_match( $pattern, $sql, $m ) ) {
+			$count = 0;
+
+			foreach ( $this->emails as $row ) {
+				if ( (int) $row['event_id'] === (int) $m[1] && $row['template'] === $m[2] && 'sent' === $row['status'] && 'test' !== $row['error_code'] ) {
+					++$count;
+				}
+			}
+
+			return (string) $count;
+		}
+
+		throw new \LogicException( 'InMemoryRecoveryDb does not understand: ' . $sql ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Test double.
+	}
+
+	/**
+	 * Handle get_results().
+	 *
+	 * @param string $sql SQL.
+	 * @return array<int, array<string, mixed>>
+	 *
+	 * @throws \LogicException For SQL this double does not model.
+	 */
+	public function get_results( string $sql ) {
+		$this->hook( $sql );
+
+		if ( 1 === preg_match( '/^SELECT \* FROM \S+_wcspr_emails WHERE event_id = (\d+) ORDER BY id ASC LIMIT (\d+)$/', $sql, $m ) ) {
+			$rows = array_values(
+				array_filter(
+					$this->emails,
+					static function ( $row ) use ( $m ) {
+						return (int) $row['event_id'] === (int) $m[1];
+					}
+				)
+			);
+
+			return array_slice( $rows, 0, (int) $m[2] );
+		}
+
 		throw new \LogicException( 'InMemoryRecoveryDb does not understand: ' . $sql ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Test double.
 	}
 
@@ -159,6 +216,10 @@ final class InMemoryRecoveryDb {
 			}
 
 			return null;
+		}
+
+		if ( 1 === preg_match( '/^SELECT \* FROM \S+_wcspr_events ORDER BY id DESC LIMIT 1$/', $sql ) ) {
+			return array() === $this->events ? null : $this->events[ max( array_keys( $this->events ) ) ];
 		}
 
 		throw new \LogicException( 'InMemoryRecoveryDb does not understand: ' . $sql ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Test double.

@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./**/wp-config.php)",
+      "Read(./**/*.sql)",
+      "Read(./**/*.sql.gz)",
+      "Read(./**/auth.json)"
+    ]
+  }
+}

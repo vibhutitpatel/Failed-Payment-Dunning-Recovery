@@ -87,6 +87,21 @@ final class EventRepository extends AbstractRepository {
 	}
 
 	/**
+	 * The most recent event, by id.
+	 *
+	 * @return array<string, mixed>|null Null when there are no events.
+	 *
+	 * @throws \RuntimeException When the query fails.
+	 */
+	public function latest(): ?array {
+		$table = $this->table( 'events' );
+		$row   = $this->wpdb->get_row( $this->wpdb->prepare( "SELECT * FROM {$table} ORDER BY id DESC LIMIT %d", 1 ), 'ARRAY_A' );
+		$this->throw_on_query_error( $table );
+
+		return is_array( $row ) ? $row : null;
+	}
+
+	/**
 	 * Insert an event, ignoring a duplicate renewal order.
 	 *
 	 * Required keys: subscription_id and renewal_order_id. Unknown keys are dropped.

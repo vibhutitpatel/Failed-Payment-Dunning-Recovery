@@ -13,12 +13,16 @@ use SmartPaymentRecovery\Admin\RequirementsNotice;
 use SmartPaymentRecovery\Admin\Settings;
 use SmartPaymentRecovery\Database\AttemptRepository;
 use SmartPaymentRecovery\Database\AuditRepository;
+use SmartPaymentRecovery\Database\EmailLogRepository;
 use SmartPaymentRecovery\Database\EventRepository;
 use SmartPaymentRecovery\Database\LogRepository;
 use SmartPaymentRecovery\Database\Migrator;
 use SmartPaymentRecovery\Database\SiteInitializer;
 use SmartPaymentRecovery\Detection\EventFactory;
 use SmartPaymentRecovery\Detection\WcsListener;
+use SmartPaymentRecovery\Email\EmailDispatcher;
+use SmartPaymentRecovery\Email\EmailRegistrar;
+use SmartPaymentRecovery\Email\TestEmailHandler;
 use SmartPaymentRecovery\Logging\FallbackLogger;
 use SmartPaymentRecovery\Logging\Logger;
 use SmartPaymentRecovery\Logging\LoggerInterface;
@@ -26,6 +30,7 @@ use SmartPaymentRecovery\Logging\RetentionCleanup;
 use SmartPaymentRecovery\Recovery\FollowUpScheduler;
 use SmartPaymentRecovery\Recovery\StateCheck;
 use SmartPaymentRecovery\Security\Guard;
+use SmartPaymentRecovery\Security\RateLimiter;
 use SmartPaymentRecovery\Security\Redactor;
 
 /**
@@ -211,6 +216,36 @@ final class Plugin {
 				$logger = self::logger_from( $container );
 
 				return new FollowUpScheduler( $events, $audit, $settings, new StateCheck( $logger ), $logger );
+			},
+			'email.log'           => static function ( Container $container ) {
+				return new EmailLogRepository( self::database(), self::logger_from( $container ) );
+			},
+			'email.registrar'     => static function () {
+				return new EmailRegistrar();
+			},
+			'email.dispatcher'    => static function ( Container $container ) {
+				$events = $container->get( 'event.repository' );
+				$log    = $container->get( 'email.log' );
+
+				if ( ! $events instanceof EventRepository || ! $log instanceof EmailLogRepository ) {
+					throw new \LogicException( 'The event repository and email log are required by the email dispatcher.' );
+				}
+
+				$logger = self::logger_from( $container );
+
+				return new EmailDispatcher( $events, $log, new StateCheck( $logger ), $logger, array( EmailRegistrar::class, 'find' ) );
+			},
+			'email.test'          => static function ( Container $container ) {
+				$events = $container->get( 'event.repository' );
+				$log    = $container->get( 'email.log' );
+
+				if ( ! $events instanceof EventRepository || ! $log instanceof EmailLogRepository ) {
+					throw new \LogicException( 'The event repository and email log are required by the test email handler.' );
+				}
+
+				$logger = self::logger_from( $container );
+
+				return new TestEmailHandler( $events, $log, new Guard( $logger ), new RateLimiter(), $logger, array( EmailRegistrar::class, 'find' ) );
 			},
 			'settings'            => static function () {
 				return new Settings();

@@ -91,10 +91,11 @@ class SchemaTest extends TestCase {
 	}
 
 	/**
-	 * Version 2 adds the retention and revenue indexes.
+	 * Version 2 adds the retention and revenue indexes; version 3 adds the email idempotency index.
 	 */
 	public function test_schema_v2_has_new_indexes() {
-		$this->assertSame( '2', Schema::VERSION );
+		$this->assertSame( '3', Schema::VERSION );
+		$this->assertStringContainsString( 'KEY event_template (event_id,template)', $this->statement( 'emails' ) );
 		$this->assertStringContainsString( 'KEY created_at (created_at)', $this->statement( 'log' ) );
 		$this->assertStringContainsString( 'KEY recovered_at (recovered_at)', $this->statement( 'events' ) );
 		$this->assertStringContainsString( 'KEY detected_at (detected_at)', $this->statement( 'events' ) );
@@ -102,6 +103,7 @@ class SchemaTest extends TestCase {
 			array(
 				'events' => array( 'recovered_at', 'detected_at' ),
 				'log'    => array( 'created_at' ),
+				'emails' => array( 'event_template' ),
 			),
 			Schema::REQUIRED_INDEXES
 		);
