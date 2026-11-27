@@ -39,16 +39,17 @@ class RequirementsNoticeTest extends TestCase {
 	}
 
 	/**
-	 * Hard failures render as errors, soft as warnings, escaped.
+	 * Hard failures render as errors, soft as warnings, each escaped inside its own notice.
 	 */
 	public function test_renders_error_and_warning_escaped() {
 		Functions\when( 'current_user_can' )->justReturn( true );
-		// Real escaping so the assertion proves output is passed through esc_html.
+		// Real escaping, so removing esc_html from the notice would fail this test.
 		Functions\when( 'esc_html' )->alias( 'htmlspecialchars' );
+		Functions\when( 'esc_attr' )->alias( 'htmlspecialchars' );
 
 		$notice = $this->notice(
 			array(
-				'wc'  => null,
+				'php' => '7.3.0<script>alert(1)</script>',
 				'wcs' => false,
 			)
 		);
@@ -57,10 +58,17 @@ class RequirementsNoticeTest extends TestCase {
 		$notice->render();
 		$html = ob_get_clean();
 
+		$this->assertStringNotContainsString( '<script>', $html );
+		$this->assertMatchesRegularExpression(
+			'#<div class="notice notice-error"><p>[^<]*PHP 7\.3\.0&lt;script&gt;alert\(1\)&lt;/script&gt;[^<]*</p></div>#',
+			$html
+		);
+		$this->assertMatchesRegularExpression(
+			'#<div class="notice notice-warning"><p>WooCommerce Subscriptions was not detected[^<]*</p></div>#',
+			$html
+		);
 		$this->assertSame( 1, substr_count( $html, 'notice-error' ) );
 		$this->assertSame( 1, substr_count( $html, 'notice-warning' ) );
-		$this->assertStringContainsString( 'requires WooCommerce', $html );
-		$this->assertStringContainsString( 'WooCommerce Subscriptions was not detected', $html );
 	}
 
 	/**

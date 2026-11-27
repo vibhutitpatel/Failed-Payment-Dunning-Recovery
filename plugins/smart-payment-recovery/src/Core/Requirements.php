@@ -9,6 +9,9 @@ namespace SmartPaymentRecovery\Core;
 
 /**
  * Decides whether the plugin may boot. Hard failures block boot; soft failures only warn.
+ *
+ * Boot decisions use untranslated failure codes, so nothing here calls a translation function
+ * on plugins_loaded. Messages are built only when asked for, at admin_notices time.
  */
 final class Requirements {
 
@@ -30,6 +33,13 @@ final class Requirements {
 	private $env;
 
 	/**
+	 * Hard failure codes, computed once.
+	 *
+	 * @var string[]|null
+	 */
+	private $hard_codes;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param Environment $env Runtime environment.
@@ -39,40 +49,43 @@ final class Requirements {
 	}
 
 	/**
-	 * Failures that prevent the plugin from booting.
+	 * Translated messages for failures that prevent the plugin from booting.
+	 *
+	 * Call at render time (admin_notices or later), never on plugins_loaded.
 	 *
 	 * @return string[]
 	 */
 	public function hard_failures(): array {
-		$failures = array();
+		$messages = array();
 
-		if ( version_compare( $this->numeric( $this->env->php_version() ), self::MIN_PHP, '<' ) ) {
-			$failures[] = sprintf(
-				/* translators: 1: required PHP version, 2: current PHP version. */
-				__( 'Smart Payment Recovery for WooCommerce requires PHP %1$s or higher. You are running PHP %2$s.', 'smart-payment-recovery' ),
-				self::MIN_PHP,
-				$this->env->php_version()
-			);
+		foreach ( $this->hard_failure_codes() as $code ) {
+			if ( 'php' === $code ) {
+				$messages[] = sprintf(
+					/* translators: 1: required PHP version, 2: current PHP version. */
+					__( 'Smart Payment Recovery for WooCommerce requires PHP %1$s or higher. You are running PHP %2$s.', 'smart-payment-recovery' ),
+					self::MIN_PHP,
+					$this->env->php_version()
+				);
+			} elseif ( 'wp' === $code ) {
+				$messages[] = sprintf(
+					/* translators: 1: required WordPress version, 2: current WordPress version. */
+					__( 'Smart Payment Recovery for WooCommerce requires WordPress %1$s or higher. You are running WordPress %2$s.', 'smart-payment-recovery' ),
+					self::MIN_WP,
+					$this->env->wp_version()
+				);
+			} else {
+				$messages[] = __( 'Smart Payment Recovery for WooCommerce requires WooCommerce to be installed and active.', 'smart-payment-recovery' );
+			}
 		}
 
-		if ( version_compare( $this->numeric( $this->env->wp_version() ), self::MIN_WP, '<' ) ) {
-			$failures[] = sprintf(
-				/* translators: 1: required WordPress version, 2: current WordPress version. */
-				__( 'Smart Payment Recovery for WooCommerce requires WordPress %1$s or higher. You are running WordPress %2$s.', 'smart-payment-recovery' ),
-				self::MIN_WP,
-				$this->env->wp_version()
-			);
-		}
-
-		if ( ! $this->env->is_woocommerce_active() ) {
-			$failures[] = __( 'Smart Payment Recovery for WooCommerce requires WooCommerce to be installed and active.', 'smart-payment-recovery' );
-		}
-
-		return $failures;
+		return $messages;
 	}
 
 	/**
-	 * Failures that only reduce functionality.
+	 * Translated messages for failures that only reduce functionality.
+	 *
+	 * Evaluated when called, not at boot: WooCommerce Subscriptions may define its functions
+	 * after plugins_loaded priority 20, so call this at render time (admin_notices or later).
 	 *
 	 * @return string[]
 	 */
@@ -87,12 +100,39 @@ final class Requirements {
 	}
 
 	/**
-	 * Whether the plugin may boot.
+	 * Whether the plugin may boot. Does not translate anything.
 	 *
 	 * @return bool
 	 */
 	public function can_boot(): bool {
-		return array() === $this->hard_failures();
+		return array() === $this->hard_failure_codes();
+	}
+
+	/**
+	 * Untranslated hard failure codes (php, wp, woocommerce), computed once.
+	 *
+	 * @return string[]
+	 */
+	private function hard_failure_codes(): array {
+		if ( null === $this->hard_codes ) {
+			$codes = array();
+
+			if ( version_compare( $this->numeric( $this->env->php_version() ), self::MIN_PHP, '<' ) ) {
+				$codes[] = 'php';
+			}
+
+			if ( version_compare( $this->numeric( $this->env->wp_version() ), self::MIN_WP, '<' ) ) {
+				$codes[] = 'wp';
+			}
+
+			if ( ! $this->env->is_woocommerce_active() ) {
+				$codes[] = 'woocommerce';
+			}
+
+			$this->hard_codes = $codes;
+		}
+
+		return $this->hard_codes;
 	}
 
 	/**
@@ -102,6 +142,6 @@ final class Requirements {
 	 * @return string
 	 */
 	private function numeric( string $version ): string {
-		return (string) preg_replace( '/^(\d+(?:\.\d+)*).*$/', '$1', $version );
+		return (string) preg_replace( '/^(\d+(?:\.\d+)*).*$/s', '$1', $version );
 	}
 }
