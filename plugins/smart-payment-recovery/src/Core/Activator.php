@@ -16,11 +16,6 @@ use SmartPaymentRecovery\Logging\FallbackLogger;
 final class Activator {
 
 	/**
-	 * Sites handled per get_sites() page.
-	 */
-	private const BATCH = 100;
-
-	/**
 	 * Activation hook callback.
 	 *
 	 * @param bool $network_wide Whether activated for the whole network.
@@ -32,26 +27,11 @@ final class Activator {
 			return;
 		}
 
-		$offset = 0;
-
-		do {
-			$ids = get_sites(
-				array(
-					'fields'  => 'ids',
-					'number'  => self::BATCH,
-					'offset'  => $offset,
-					'orderby' => 'id',
-					'order'   => 'ASC',
-				)
-			);
-
-			foreach ( $ids as $blog_id ) {
-				self::activate_site( (int) $blog_id );
+		SiteIterator::each_site(
+			static function () {
+				self::provision_current_site();
 			}
-
-			$fetched = count( $ids );
-			$offset += self::BATCH;
-		} while ( self::BATCH === $fetched );
+		);
 	}
 
 	/**
@@ -61,17 +41,16 @@ final class Activator {
 	 * @return void
 	 */
 	public static function activate_site( int $blog_id ): void {
-		switch_to_blog( $blog_id );
-
-		try {
-			self::provision_current_site();
-		} finally {
-			restore_current_blog();
-		}
+		SiteIterator::in_site(
+			$blog_id,
+			static function () {
+				self::provision_current_site();
+			}
+		);
 	}
 
 	/**
-	 * Migrate the schema for the current site.
+	 * Migrate the schema and grant capabilities for the current site.
 	 *
 	 * @return void
 	 */
@@ -79,6 +58,6 @@ final class Activator {
 		global $wpdb;
 
 		( new Migrator( $wpdb, new FallbackLogger() ) )->maybe_migrate();
-		// Task 5: grant capabilities here.
+		Capabilities::grant();
 	}
 }

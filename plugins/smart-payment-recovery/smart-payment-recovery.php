@@ -39,6 +39,9 @@ define( 'WCSPR_MIN_WP', \SmartPaymentRecovery\Core\Requirements::MIN_WP );
 // Activation must run before plugins_loaded, so it is hooked here. Network-wide activation iterates every site.
 register_activation_hook( __FILE__, array( \SmartPaymentRecovery\Core\Activator::class, 'activate' ) );
 
+// Deactivation only stops scheduled work. Data and capabilities are kept until uninstall.
+register_deactivation_hook( __FILE__, array( \SmartPaymentRecovery\Core\Deactivator::class, 'deactivate' ) );
+
 add_action(
 	'plugins_loaded',
 	static function () {

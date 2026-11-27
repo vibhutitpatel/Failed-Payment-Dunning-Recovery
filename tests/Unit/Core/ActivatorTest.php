@@ -51,9 +51,20 @@ class ActivatorTest extends TestCase {
 		$GLOBALS['wpdb']    = \Mockery::mock( 'wpdb' );
 
 		Functions\when( 'get_option' )->alias(
-			function () {
+			function ( $name = '', $fallback = false ) {
+				if ( Schema::OPTION !== $name ) {
+					return $fallback;
+				}
 				$this->events[] = 'provision';
 				return Schema::VERSION;
+			}
+		);
+		// With no support role present, Capabilities::grant() calls add_role once; that is the 'grant' marker.
+		Functions\when( 'get_role' )->justReturn( null );
+		Functions\when( 'add_role' )->alias(
+			function () {
+				$this->events[] = 'grant';
+				return null;
 			}
 		);
 		Functions\when( 'switch_to_blog' )->alias(
@@ -105,7 +116,7 @@ class ActivatorTest extends TestCase {
 
 		Activator::activate( true );
 
-		$this->assertSame( array( 'provision' ), $this->events );
+		$this->assertSame( array( 'provision', 'grant' ), $this->events );
 	}
 
 	/**
@@ -117,7 +128,7 @@ class ActivatorTest extends TestCase {
 
 		Activator::activate( false );
 
-		$this->assertSame( array( 'provision' ), $this->events );
+		$this->assertSame( array( 'provision', 'grant' ), $this->events );
 	}
 
 	/**
@@ -130,7 +141,7 @@ class ActivatorTest extends TestCase {
 		Activator::activate( true );
 
 		$this->assertSame(
-			array( 'switch:1', 'provision', 'restore', 'switch:5', 'provision', 'restore', 'switch:9', 'provision', 'restore' ),
+			array( 'switch:1', 'provision', 'grant', 'restore', 'switch:5', 'provision', 'grant', 'restore', 'switch:9', 'provision', 'grant', 'restore' ),
 			$this->events
 		);
 		$this->assertCount( 1, $this->site_queries );
@@ -175,7 +186,7 @@ class ActivatorTest extends TestCase {
 		$this->assertCount( 2, $this->site_queries );
 		$this->assertSame( 100, $this->site_queries[1]['offset'] );
 		$this->assertCount( 101, array_keys( $this->events, 'restore', true ) );
-		$this->assertSame( 'switch:101', $this->events[ count( $this->events ) - 3 ] );
+		$this->assertSame( 'switch:101', $this->events[ count( $this->events ) - 4 ] );
 	}
 
 	/**
