@@ -352,4 +352,172 @@ final class RedactorTest extends TestCase {
 			$out
 		);
 	}
+
+	/**
+	 * Whether any 13 to 19 digit window of the digits in the text passes Luhn.
+	 *
+	 * @param string $text Text.
+	 * @return bool
+	 */
+	private function has_luhn_run( $text ) {
+		$digits = preg_replace( '/\D/', '', $text );
+		$total  = strlen( $digits );
+		for ( $len = 13; $len <= 19; $len++ ) {
+			for ( $at = 0; $at + $len <= $total; $at++ ) {
+				$sum = 0;
+				$alt = false;
+				for ( $i = $at + $len - 1; $i >= $at; $i-- ) {
+					$n = (int) $digits[ $i ];
+					if ( $alt ) {
+						$n = $n * 2 > 9 ? $n * 2 - 9 : $n * 2;
+					}
+					$sum += $n;
+					$alt  = ! $alt;
+				}
+				if ( 0 === $sum % 10 ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Cards preceded by short digit groups are fully redacted.
+	 *
+	 * @dataProvider prefixed_card_cases
+	 *
+	 * @param string $input Input.
+	 */
+	public function test_prefixed_cards_leave_no_luhn_run( $input ) {
+		$out = $this->redactor->redact_text( $input );
+		$this->assertStringContainsString( '[REDACTED_CARD]', $out );
+		$this->assertFalse( $this->has_luhn_run( $out ), $out );
+	}
+
+	/**
+	 * Provider.
+	 *
+	 * @return array<int, array<int, string>>
+	 */
+	public function prefixed_card_cases() {
+		return array(
+			array( '5549 4242 4242 4242 4242' ),
+			array( '6662 4242 4242 4242 4242' ),
+			array( '9-671-4242 4242 4242 4242' ),
+			array( '7577-0-48-4242 4242 4242 4242' ),
+			array( '433 27 9714 4242 4242 4242 4242' ),
+			array( '2026-11-27 4242 4242 4242 4242' ),
+			array( '9316-3569-6398-4242 4242 4242 4242' ),
+			array( '2026 11 4000 0566 5566 5556' ),
+			array( '1234242424242424242' ),
+		);
+	}
+
+	/**
+	 * Plain numbers that are not cards stay as they are.
+	 */
+	public function test_non_card_numbers_unchanged() {
+		foreach ( array( '12345678901234', '1700000000', '42424242424242424242' ) as $input ) {
+			$this->assertSame( $input, $this->redactor->redact_text( $input ) );
+		}
+	}
+
+	/**
+	 * Seeded fuzz: test cards behind random short-group prefixes never survive.
+	 */
+	public function test_fuzz_prefixed_cards_never_leak() {
+		$cards = array(
+			'4242424242424242',
+			'4000056655665556',
+			'5555555555554444',
+			'5200828282828210',
+			'378282246310005',
+			'371449635398431',
+			'6011111111111117',
+			'3056930009020004',
+			'4222222222222',
+		);
+		mt_srand( 12345 );
+		$leaks = 0;
+		for ( $i = 0; $i < 2000; $i++ ) {
+			$card   = $cards[ mt_rand( 0, count( $cards ) - 1 ) ];
+			$text   = '';
+			$groups = mt_rand( 1, 3 );
+			for ( $g = 0; $g < $groups; $g++ ) {
+				$text .= str_pad( (string) mt_rand( 0, 9999 ), mt_rand( 1, 4 ), '0', STR_PAD_LEFT );
+				$text .= 0 === mt_rand( 0, 1 ) ? ' ' : '-';
+			}
+			$text .= 0 === mt_rand( 0, 1 ) ? $card : trim( chunk_split( $card, 4, ' ' ) );
+			if ( $this->has_luhn_run( $this->redactor->redact_text( $text ) ) ) {
+				++$leaks;
+			}
+		}
+		$this->assertSame( 0, $leaks );
+	}
+
+	/**
+	 * Clean keys never overwrite keys that were rewritten to the same name.
+	 */
+	public function test_key_collisions_never_lose_entries() {
+		$cases = array(
+			array(
+				'4242424242424242' => 'a',
+				'[REDACTED_CARD]'  => 'b',
+			),
+			array(
+				'4242424242424242'  => 'a',
+				'4000056655665556'  => 'b',
+				'[REDACTED_CARD]#2' => 'c',
+			),
+			array(
+				"k\nX" => 'a',
+				'k X'  => 'b',
+			),
+		);
+		foreach ( $cases as $case ) {
+			$out = $this->redactor->redact_context( $case );
+			$this->assertCount( count( $case ), $out );
+			// Keys containing "card" are sensitive, so their values may be masked; no entry may vanish.
+			$this->assertCount( count( $case ), array_unique( array_keys( $out ) ) );
+			if ( isset(
+				$case[ 'k
+X' ]
+			) ) {
+				$this->assertSame( array_values( $case ), array_values( $out ) );
+			}
+		}
+	}
+
+	/**
+	 * A card straddling the byte cap leaves no card digits behind.
+	 */
+	public function test_card_straddling_the_cap_is_dropped() {
+		$text = str_repeat( 'a', Redactor::MAX_TEXT_BYTES - 8 ) . '4242 4242 4242 4242 tail';
+		$out  = $this->redactor->redact_text( $text );
+		$this->assertStringEndsWith( '…[TRUNCATED]', $out );
+		$this->assertFalse( $this->has_luhn_run( $out ) );
+		$this->assertStringNotContainsString( '4242', $out );
+		$this->assertLessThanOrEqual( Redactor::MAX_TEXT_BYTES + 20, strlen( $out ) );
+	}
+
+	/**
+	 * Short text is not truncated.
+	 */
+	public function test_short_text_is_not_truncated() {
+		$this->assertSame( 'plain text', $this->redactor->redact_text( 'plain text' ) );
+	}
+
+	/**
+	 * One megabyte of digit groups is handled quickly.
+	 *
+	 * @group performance
+	 */
+	public function test_one_megabyte_input_is_fast() {
+		$start = microtime( true );
+		$out   = $this->redactor->redact_text( str_repeat( '1 ', 524288 ) );
+		$time  = microtime( true ) - $start;
+		$this->assertLessThan( 1.0, $time );
+		$this->assertLessThanOrEqual( Redactor::MAX_TEXT_BYTES + 20, strlen( $out ) );
+	}
 }

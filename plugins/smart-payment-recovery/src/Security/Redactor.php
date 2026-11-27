@@ -23,11 +23,14 @@ final class Redactor {
 	const SENSITIVE_KEYS = 'pass|secret|token|key|auth|cvv|cvc|card|pan|signature|license|licence';
 
 	/**
-	 * Candidate card numbers: 13 to 19 digits with single spaces or dashes between digits,
-	 * not part of a longer digit run.
+	 * Maximum bytes of text examined; longer input is truncated before any regex runs.
 	 */
-	const CARD_PATTERN = '/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/';
+	const MAX_TEXT_BYTES = 65536;
 
+	/**
+	 * Digit spans: digit groups joined by single spaces or dashes (possessive, so linear).
+	 */
+	const SPAN_PATTERN = '/(?<!\d)\d++(?:[ -]\d++)*+(?!\d)/';
 	/**
 	 * Secret token patterns.
 	 */
@@ -44,19 +47,117 @@ final class Redactor {
 	 * @return string
 	 */
 	public function redact_text( string $text ): string {
+		$text = $this->cap( $text );
 		$text = (string) preg_replace( '/[\x00-\x1F\x7F]/', ' ', $text );
 		$text = (string) preg_replace( self::SECRET_PATTERNS, '[REDACTED_SECRET]', $text );
 
 		return (string) preg_replace_callback(
-			self::CARD_PATTERN,
+			self::SPAN_PATTERN,
 			function ( array $found ): string {
-				$digits = (string) preg_replace( '/\D/', '', $found[0] );
-				return $this->contains_card( $digits ) ? '[REDACTED_CARD]' : $found[0];
+				return $this->redact_span( $found[0] );
 			},
 			$text
 		);
 	}
 
+	/**
+	 * Truncate overlong text without splitting a digit span or a UTF-8 character.
+	 *
+	 * @param string $text Raw text.
+	 * @return string
+	 */
+	private function cap( string $text ): string {
+		if ( strlen( $text ) <= self::MAX_TEXT_BYTES ) {
+			return $text;
+		}
+		$cut = self::MAX_TEXT_BYTES;
+		// A span crossing the boundary is dropped entirely (digits and joining separators).
+		if ( 1 === preg_match( '/[0-9 -]/', $text[ $cut - 1 ] ) && 1 === preg_match( '/[0-9 -]/', $text[ $cut ] ) ) {
+			while ( $cut > 0 && 1 === preg_match( '/[0-9 -]/', $text[ $cut - 1 ] ) ) {
+				--$cut;
+			}
+		}
+		while ( $cut > 0 && ( ord( $text[ $cut ] ) & 0xC0 ) === 0x80 ) {
+			--$cut;
+		}
+		return substr( $text, 0, $cut ) . '…[TRUNCATED]';
+	}
+
+	/**
+	 * Redact the digit groups of one span that belong to a Luhn-valid 13 to 19 digit window.
+	 *
+	 * Every window of 13 to 19 consecutive digits is checked in O(1) with prefix sums for the two
+	 * doubling parities. Windows that touch a group longer than 19 digits are ignored, so a plain
+	 * 20+ digit run is not a card. All groups touched by a valid window are replaced by one token.
+	 *
+	 * @param string $span Digit groups joined by single spaces or dashes.
+	 * @return string
+	 */
+	private function redact_span( string $span ): string {
+		$parts  = preg_split( '/([ -])/', $span, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$parts  = false === $parts ? array( $span ) : $parts;
+		$pa     = array( 0 );
+		$pb     = array( 0 );
+		$long   = array( 0 );
+		$owner  = array();
+		$total  = 0;
+		$groups = array();
+		foreach ( $parts as $index => $part ) {
+			if ( 0 !== $index % 2 ) {
+				continue;
+			}
+			$group    = intdiv( $index, 2 );
+			$length   = strlen( $part );
+			$is_long  = $length > 19 ? 1 : 0;
+			$groups[] = $part;
+			for ( $i = 0; $i < $length; $i++ ) {
+				$digit  = (int) $part[ $i ];
+				$double = $digit * 2 > 9 ? $digit * 2 - 9 : $digit * 2;
+				$even   = 0 === $total % 2;
+
+				$pa[]    = $pa[ $total ] + ( $even ? $double : $digit );
+				$pb[]    = $pb[ $total ] + ( $even ? $digit : $double );
+				$long[]  = $long[ $total ] + $is_long;
+				$owner[] = $group;
+				++$total;
+			}
+		}
+		if ( $total < 13 ) {
+			return $span;
+		}
+
+		$covered = array();
+		for ( $end = 13; $end <= $total; $end++ ) {
+			$sums = 1 === ( $end - 1 ) % 2 ? $pa : $pb;
+			for ( $len = 13; $len <= 19 && $len <= $end; $len++ ) {
+				$begin = $end - $len;
+				if ( $long[ $end ] - $long[ $begin ] > 0 || 0 !== ( $sums[ $end ] - $sums[ $begin ] ) % 10 ) {
+					continue;
+				}
+				for ( $g = $owner[ $begin ]; $g <= $owner[ $end - 1 ]; $g++ ) {
+					$covered[ $g ] = true;
+				}
+			}
+		}
+		if ( empty( $covered ) ) {
+			return $span;
+		}
+
+		$out = '';
+		foreach ( $groups as $g => $part ) {
+			$hit  = isset( $covered[ $g ] );
+			$prev = isset( $covered[ $g - 1 ] );
+			if ( $g > 0 && ! ( $hit && $prev ) ) {
+				$out .= $parts[ 2 * $g - 1 ];
+			}
+			if ( ! $hit ) {
+				$out .= $part;
+			} elseif ( ! $prev ) {
+				$out .= '[REDACTED_CARD]';
+			}
+		}
+		return $out;
+	}
 	/**
 	 * Redact a context array recursively.
 	 *
@@ -105,12 +206,8 @@ final class Redactor {
 	 * @return array<mixed>
 	 */
 	private function put( array $out, $key, $value ): array {
-		$original = (string) $key;
-		$clean    = $this->redact_text( $original );
-		if ( $clean === $original ) {
-			$out[ $key ] = $value;
-			return $out;
-		}
+		$original  = (string) $key;
+		$clean     = $this->redact_text( $original );
 		$candidate = $clean;
 		$n         = 1;
 		while ( array_key_exists( $candidate, $out ) ) {
@@ -141,26 +238,6 @@ final class Redactor {
 	}
 
 	/**
-	 * Whether any contiguous 13 to 19 digit window of the digits passes Luhn.
-	 * At most 7 lengths times 7 offsets for a 19 digit candidate, so bounded work.
-	 *
-	 * @param string $digits Digits only (13 to 19 long).
-	 * @return bool
-	 */
-	private function contains_card( string $digits ): bool {
-		$total = strlen( $digits );
-		$max   = min( 19, $total );
-		for ( $len = 13; $len <= $max; $len++ ) {
-			for ( $offset = 0; $offset + $len <= $total; $offset++ ) {
-				if ( $this->luhn( substr( $digits, $offset, $len ) ) ) {
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-
-	/**
 	 * Build the key regex. The filter can only add literal keys.
 	 *
 	 * @return string
@@ -183,28 +260,5 @@ final class Redactor {
 			}
 		}
 		return '/' . implode( '|', $parts ) . '/i';
-	}
-
-	/**
-	 * Luhn checksum.
-	 *
-	 * @param string $digits Digits only.
-	 * @return bool
-	 */
-	private function luhn( string $digits ): bool {
-		$sum = 0;
-		$alt = false;
-		for ( $i = strlen( $digits ) - 1; $i >= 0; $i-- ) {
-			$n = (int) $digits[ $i ];
-			if ( $alt ) {
-				$n *= 2;
-				if ( $n > 9 ) {
-					$n -= 9;
-				}
-			}
-			$sum += $n;
-			$alt  = ! $alt;
-		}
-		return 0 === $sum % 10;
 	}
 }
