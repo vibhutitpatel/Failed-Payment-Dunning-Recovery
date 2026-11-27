@@ -29,7 +29,7 @@ final class Redactor {
 
 	/**
 	 * Digit spans: digit groups joined by 1 to 3 spaces or dashes (possessive, so linear).
-	 * Control characters are turned into spaces before this runs.
+	 * Control characters and Unicode spaces are turned into ASCII spaces before this runs.
 	 */
 	const SPAN_PATTERN = '/(?<!\d)\d++(?:[ -]{1,3}+\d++)*+(?!\d)/';
 
@@ -37,6 +37,37 @@ final class Redactor {
 	 * Maximum entries kept per context array; the rest is summarised in one marker entry.
 	 */
 	const MAX_ENTRIES = 1000;
+
+	/**
+	 * Maximum key/value pairs visited per redact_context() call, counted at every depth.
+	 */
+	const MAX_TOTAL_ENTRIES = 10000;
+
+	/**
+	 * Unicode space sequences (NBSP, U+2000 to U+200A, narrow NBSP) mapped to an ASCII space.
+	 */
+	const UNICODE_SPACES = array(
+		"\xC2\xA0"     => ' ',
+		"\xE2\x80\x80" => ' ',
+		"\xE2\x80\x81" => ' ',
+		"\xE2\x80\x82" => ' ',
+		"\xE2\x80\x83" => ' ',
+		"\xE2\x80\x84" => ' ',
+		"\xE2\x80\x85" => ' ',
+		"\xE2\x80\x86" => ' ',
+		"\xE2\x80\x87" => ' ',
+		"\xE2\x80\x88" => ' ',
+		"\xE2\x80\x89" => ' ',
+		"\xE2\x80\x8A" => ' ',
+		"\xE2\x80\xAF" => ' ',
+	);
+
+	/**
+	 * Byte map used by normalize(), built once.
+	 *
+	 * @var array<string, string>|null
+	 */
+	private static $space_map = null;
 	/**
 	 * Secret token patterns.
 	 */
@@ -53,8 +84,7 @@ final class Redactor {
 	 * @return string
 	 */
 	public function redact_text( string $text ): string {
-		$text = (string) preg_replace( '/[\x00-\x1F\x7F]/', ' ', $text );
-		$text = $this->cap( $text );
+		$text = $this->cap( $this->normalize( $text ) );
 		$text = (string) preg_replace( self::SECRET_PATTERNS, '[REDACTED_SECRET]', $text );
 
 		return (string) preg_replace_callback(
@@ -64,6 +94,27 @@ final class Redactor {
 			},
 			$text
 		);
+	}
+
+	/**
+	 * Map control characters and Unicode spaces to ASCII spaces, byte by byte.
+	 *
+	 * Uses strtr rather than a regex: it is linear, runs before the cap, and never fails on
+	 * invalid UTF-8 (a /u regex would return null and wipe the text).
+	 *
+	 * @param string $text Raw text.
+	 * @return string
+	 */
+	private function normalize( string $text ): string {
+		if ( null === self::$space_map ) {
+			$map = self::UNICODE_SPACES;
+			for ( $byte = 0; $byte < 32; $byte++ ) {
+				$map[ chr( $byte ) ] = ' ';
+			}
+			$map[ chr( 127 ) ] = ' ';
+			self::$space_map   = $map;
+		}
+		return strtr( $text, self::$space_map );
 	}
 
 	/**
@@ -171,7 +222,8 @@ final class Redactor {
 	 * @return array<mixed>
 	 */
 	public function redact_context( array $context ): array {
-		return $this->walk( $context, $this->key_pattern(), 0 );
+		$budget = self::MAX_TOTAL_ENTRIES;
+		return $this->walk( $context, $this->key_pattern(), 0, $budget );
 	}
 
 	/**
@@ -180,9 +232,10 @@ final class Redactor {
 	 * @param array<mixed> $data    Data.
 	 * @param string       $pattern Sensitive key regex.
 	 * @param int          $depth   Current depth.
+	 * @param int          $budget  Pairs left for this redact_context() call, shared by reference.
 	 * @return array<mixed>
 	 */
-	private function walk( array $data, string $pattern, int $depth ): array {
+	private function walk( array $data, string $pattern, int $depth, int &$budget ): array {
 		$out   = array();
 		$next  = array();
 		$count = 0;
@@ -191,11 +244,17 @@ final class Redactor {
 				$out = $this->put( $out, '[TRUNCATED]', ( count( $data ) - self::MAX_ENTRIES ) . ' more entries', $next );
 				break;
 			}
+			if ( $budget <= 0 ) {
+				// Total work cap: summarise what this level did not walk; every caller stops too.
+				$out = $this->put( $out, '[TRUNCATED]', ( count( $data ) - $count ) . ' more entries', $next );
+				break;
+			}
+			--$budget;
 			++$count;
 			if ( is_string( $key ) && 1 === preg_match( $pattern, $key ) ) {
 				$redacted = '[REDACTED]';
 			} elseif ( is_array( $value ) ) {
-				$redacted = $depth + 1 >= self::MAX_DEPTH ? '[TRUNCATED]' : $this->walk( $value, $pattern, $depth + 1 );
+				$redacted = $depth + 1 >= self::MAX_DEPTH ? '[TRUNCATED]' : $this->walk( $value, $pattern, $depth + 1, $budget );
 			} elseif ( is_object( $value ) ) {
 				$redacted = get_class( $value );
 			} elseif ( is_string( $value ) ) {

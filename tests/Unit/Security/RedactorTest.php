@@ -631,4 +631,160 @@ X' ]
 		$this->assertLessThan( 1.0, $time );
 		$this->assertCount( Redactor::MAX_ENTRIES + 1, $out );
 	}
+
+	/**
+	 * Count every key/value pair in a redacted structure, at any depth.
+	 *
+	 * @param array<mixed> $data Data.
+	 * @return int
+	 */
+	private function count_pairs( array $data ) {
+		$total = 0;
+		foreach ( $data as $value ) {
+			++$total;
+			if ( is_array( $value ) ) {
+				$total += $this->count_pairs( $value );
+			}
+		}
+		return $total;
+	}
+
+	/**
+	 * A payload of exactly the entry budget is walked in full.
+	 */
+	public function test_payload_at_the_budget_is_walked_fully() {
+		// 10 outer entries + 10 x 999 leaves = 10,000 key/value pairs in total.
+		$ctx = array();
+		for ( $i = 0; $i < 10; $i++ ) {
+			$ctx[ 'row' . $i ] = range( 0, 998 );
+		}
+		$this->assertSame( Redactor::MAX_TOTAL_ENTRIES, $this->count_pairs( $ctx ) );
+		$out = $this->redactor->redact_context( $ctx );
+		$this->assertSame( $ctx, $out );
+	}
+
+	/**
+	 * One entry over the budget is summarised by the collision-safe marker.
+	 */
+	public function test_budget_overflow_leaves_markers() {
+		$ctx = array();
+		for ( $i = 0; $i < 10; $i++ ) {
+			$ctx[ 'row' . $i ] = range( 0, 998 );
+		}
+		$ctx['row9'][] = 999;
+		$ctx['extra']  = 'x';
+		$out           = $this->redactor->redact_context( $ctx );
+		$this->assertCount( 999, array_filter( array_keys( $out['row9'] ), 'is_int' ) );
+		$this->assertSame( '1 more entries', $out['row9']['[TRUNCATED]'] );
+		$this->assertSame( '1 more entries', $out['[TRUNCATED]'] );
+		$this->assertArrayNotHasKey( 'extra', $out );
+	}
+
+	/**
+	 * The budget marker never overwrites a real "[TRUNCATED]" key.
+	 */
+	public function test_budget_marker_is_collision_safe() {
+		// 10 outer entries + 9 x 999 leaves + 1,000 entries in row9 = 10,001 pairs.
+		$ctx = array();
+		for ( $i = 0; $i < 9; $i++ ) {
+			$ctx[ 'row' . $i ] = range( 0, 998 );
+		}
+		$ctx['row9'] = array( '[TRUNCATED]' => 'real' ) + range( 0, 998 );
+		$out         = $this->redactor->redact_context( $ctx );
+		$this->assertSame( 'real', $out['row9']['[TRUNCATED]'] );
+		$this->assertSame( '1 more entries', $out['row9']['[TRUNCATED]#2'] );
+		$this->assertCount( 1000, $out['row9'] );
+	}
+
+	/**
+	 * Total work is bounded across all levels: a 1,000 x 1,000 payload returns quickly.
+	 *
+	 * @group performance
+	 */
+	public function test_wide_nested_payload_is_fast() {
+		$row = array();
+		for ( $j = 0; $j < 1000; $j++ ) {
+			$row[ 'field' . $j ] = 'value 4242 ' . $j;
+		}
+		$ctx = array_fill( 0, 1000, $row );
+
+		$start = microtime( true );
+		$out   = $this->redactor->redact_context( $ctx );
+		$time  = microtime( true ) - $start;
+
+		$this->assertLessThan( 2.0, $time );
+		$this->assertLessThanOrEqual( Redactor::MAX_TOTAL_ENTRIES + 10, $this->count_pairs( $out ) );
+		$this->assertSame( '990 more entries', $out['[TRUNCATED]'] );
+	}
+
+	/**
+	 * Self-referencing and shared-reference structures still terminate.
+	 */
+	public function test_recursive_and_shared_references_terminate() {
+		$self         = array( 'name' => 'loop' );
+		$self['self'] = &$self;
+		$out          = $this->redactor->redact_context( $self );
+		$this->assertSame( 'loop', $out['name'] );
+		$this->assertSame( '[TRUNCATED]', $out['self']['self']['self']['self']['self'] );
+
+		$shared = range( 0, 999 );
+		$ctx    = array();
+		for ( $i = 0; $i < 50; $i++ ) {
+			$ctx[ 's' . $i ] = &$shared;
+		}
+		$out = $this->redactor->redact_context( $ctx );
+		$this->assertLessThanOrEqual( Redactor::MAX_TOTAL_ENTRIES + 10, $this->count_pairs( $out ) );
+		$this->assertArrayHasKey( '[TRUNCATED]', $out );
+	}
+
+	/**
+	 * Cards separated by Unicode spaces are redacted.
+	 *
+	 * @dataProvider unicode_space_separators
+	 *
+	 * @param string $sep Separator.
+	 */
+	public function test_unicode_space_separated_cards_are_redacted( $sep ) {
+		$card = implode( $sep, array( '4000', '0566', '5566', '5556' ) );
+		$out  = $this->redactor->redact_text( 'before ' . $card . ' after' );
+		$this->assertSame( 'before [REDACTED_CARD] after', $out );
+	}
+
+	/**
+	 * Provider.
+	 *
+	 * @return array<string, array<int, string>>
+	 */
+	public function unicode_space_separators() {
+		return array(
+			'nbsp'        => array( "\xC2\xA0" ),
+			'en quad'     => array( "\xE2\x80\x80" ),
+			'en space'    => array( "\xE2\x80\x82" ),
+			'thin space'  => array( "\xE2\x80\x89" ),
+			'hair space'  => array( "\xE2\x80\x8A" ),
+			'narrow nbsp' => array( "\xE2\x80\xAF" ),
+			'nbsp pair'   => array( "\xC2\xA0\xC2\xA0" ),
+			'mixed'       => array( " \xE2\x80\x89" ),
+		);
+	}
+
+	/**
+	 * Invalid UTF-8 input is still redacted and never emptied.
+	 */
+	public function test_invalid_utf8_is_redacted_not_emptied() {
+		$out = $this->redactor->redact_text( "\xC3\x28 4242 4242 4242 4242 end" );
+		$this->assertSame( "\xC3\x28 [REDACTED_CARD] end", $out );
+
+		$out = $this->redactor->redact_text( "\xFF\xFE4242\xC2\xA04242\xC2\xA04242\xC2\xA04242" );
+		$this->assertSame( "\xFF\xFE[REDACTED_CARD]", $out );
+	}
+
+	/**
+	 * Unicode spaces next to non-card numbers do not create false positives.
+	 */
+	public function test_unicode_spaces_keep_non_card_numbers() {
+		foreach ( array( '12345678901234', '1700000000', '42424242424242424242' ) as $input ) {
+			$this->assertSame( 'a ' . $input . ' b', $this->redactor->redact_text( "a\xC2\xA0" . $input . "\xE2\x80\x89b" ) );
+		}
+	}
 }
