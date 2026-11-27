@@ -88,9 +88,10 @@ final class Redactor {
 	 * Secret token patterns.
 	 */
 	const SECRET_PATTERNS = array(
-		'/\bBearer\s+[A-Za-z0-9._~+\/=-]+/i',
-		'/\b(?:sk|pk)_(?:live|test)_\w+/',
-		'/\bwhsec_\w+/',
+		// No leading word boundary: a secret glued to a letter, digit or underscore must still match.
+		'/Bearer\s+[A-Za-z0-9._~+\/=-]+/i',
+		'/(?:sk|pk)_(?:live|test)_\w+/',
+		'/whsec_\w+/',
 	);
 
 	/**

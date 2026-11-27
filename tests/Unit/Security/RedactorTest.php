@@ -921,4 +921,40 @@ X' ]
 		$this->redactor->redact_context( $ctx );
 		$this->assertLessThan( 2.0, microtime( true ) - $start );
 	}
+
+	/**
+	 * Secrets glued to a word character are still redacted.
+	 *
+	 * @dataProvider glued_secret_provider
+	 *
+	 * @param string $input Input.
+	 */
+	public function test_secrets_glued_to_word_characters_are_redacted( $input ) {
+		$out = $this->redactor->redact_text( $input );
+		$this->assertStringContainsString( '[REDACTED_SECRET]', $out );
+		$this->assertStringNotContainsString( 'ABCDEF', $out );
+		$this->assertStringNotContainsString( 'abc.def', $out );
+	}
+
+	/**
+	 * Glued secret samples.
+	 *
+	 * @return array<string, array<int, string>>
+	 */
+	public function glued_secret_provider() {
+		return array(
+			'letter before sk'  => array( 'xsk_live_ABCDEF' ),
+			'underscore sk'     => array( 'a_sk_live_ABCDEF' ),
+			'prefix underscore' => array( 'prefix_sk_live_ABCDEF' ),
+			'glued bearer'      => array( 'tokenBearer abc.def' ),
+			'glued whsec'       => array( 'xwhsec_ABCDEF' ),
+		);
+	}
+
+	/**
+	 * Ordinary words that merely contain "sk_" stay unchanged.
+	 */
+	public function test_task_list_view_is_unchanged() {
+		$this->assertSame( 'task_list_view', $this->redactor->redact_text( 'task_list_view' ) );
+	}
 }
