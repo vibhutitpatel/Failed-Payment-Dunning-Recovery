@@ -27,6 +27,14 @@ final class Settings implements Registrable {
 	const MIN_RETENTION = 1;
 	const MAX_RETENTION = 3650;
 
+	const MIN_DELAY_DAYS = 1;
+	const MAX_DELAY_DAYS = 90;
+
+	/**
+	 * Follow-up delay keys, in the order their values must increase: reminder < final notice < recovery window.
+	 */
+	const DELAY_KEYS = array( 'reminder_days', 'final_notice_days', 'recovery_window_days' );
+
 	/**
 	 * Upgrade landing page. A code constant, not a stored setting, so an update can change it.
 	 */
@@ -91,6 +99,9 @@ final class Settings implements Registrable {
 		return array(
 			'log_level'                => LogLevel::WARNING,
 			'retention_days'           => 30,
+			'reminder_days'            => 3,
+			'final_notice_days'        => 7,
+			'recovery_window_days'     => 14,
 			'delete_data_on_uninstall' => false,
 			'logs_for_shop_manager'    => false,
 		);
@@ -164,6 +175,12 @@ final class Settings implements Registrable {
 			$out['retention_days'] = max( self::MIN_RETENTION, min( self::MAX_RETENTION, (int) $raw['retention_days'] ) );
 		}
 
+		foreach ( self::DELAY_KEYS as $key ) {
+			if ( isset( $raw[ $key ] ) && is_numeric( $raw[ $key ] ) ) {
+				$out[ $key ] = max( self::MIN_DELAY_DAYS, min( self::MAX_DELAY_DAYS, (int) $raw[ $key ] ) );
+			}
+		}
+
 		// Same truthiness the Capabilities and Uninstaller readers apply.
 		$out['delete_data_on_uninstall'] = Flag::is_on( $raw['delete_data_on_uninstall'] ?? null );
 		$out['logs_for_shop_manager']    = Flag::is_on( $raw['logs_for_shop_manager'] ?? null );
@@ -210,6 +227,8 @@ final class Settings implements Registrable {
 			}
 		}
 
+		$result = $this->sanitize_delays( $input, $result );
+
 		// Both flags are admin-only. Anyone else (a shop manager holds the save capability) keeps the stored values.
 		if ( $this->can_change_admin_flags() ) {
 			// A checkbox is on for the string "1" or boolean true (a second sanitize pass sees true); missing means unchecked.
@@ -219,6 +238,58 @@ final class Settings implements Registrable {
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Validate the three follow-up delays together.
+	 *
+	 * Each submitted value is clamped to 1-90 days (one wcspr_delay_range error if any was adjusted or not numeric).
+	 * Then reminder < final notice < recovery window must hold. If it does not, all three previous values are kept and
+	 * one wcspr_delay_order error is raised. The result is stable across a second pass.
+	 *
+	 * @param array<mixed>         $input  Submitted value.
+	 * @param array<string, mixed> $result Result so far; holds the previous delays.
+	 * @return array<string, mixed>
+	 */
+	private function sanitize_delays( array $input, array $result ): array {
+		$candidate = array();
+		$adjusted  = false;
+		$submitted = false;
+
+		foreach ( self::DELAY_KEYS as $key ) {
+			$candidate[ $key ] = $result[ $key ];
+
+			if ( ! array_key_exists( $key, $input ) ) {
+				continue;
+			}
+
+			$submitted = true;
+			$days      = $input[ $key ];
+
+			if ( ( is_string( $days ) || is_int( $days ) || is_float( $days ) ) && is_numeric( $days ) ) {
+				$days              = (int) $days;
+				$candidate[ $key ] = max( self::MIN_DELAY_DAYS, min( self::MAX_DELAY_DAYS, $days ) );
+				$adjusted          = $adjusted || $candidate[ $key ] !== $days;
+			} else {
+				$adjusted = true;
+			}
+		}
+
+		if ( ! $submitted ) {
+			return $result;
+		}
+
+		if ( ! ( $candidate['reminder_days'] < $candidate['final_notice_days'] && $candidate['final_notice_days'] < $candidate['recovery_window_days'] ) ) {
+			$this->error( 'wcspr_delay_order', __( 'The reminder must come before the final notice, and the final notice before the end of the recovery window, so the previous schedule was kept.', 'smart-payment-recovery' ) );
+
+			return $result;
+		}
+
+		if ( $adjusted ) {
+			$this->error( 'wcspr_delay_range', __( 'A recovery schedule value was missing, not a number or outside 1 to 90 days, and was adjusted or kept.', 'smart-payment-recovery' ) );
+		}
+
+		return array_merge( $result, $candidate );
 	}
 
 	/**
@@ -274,15 +345,20 @@ final class Settings implements Registrable {
 
 		add_settings_section( 'wcspr_general', __( 'General', 'smart-payment-recovery' ), '__return_false', self::PAGE );
 
+		add_settings_section( 'wcspr_schedule', __( 'Recovery schedule', 'smart-payment-recovery' ), '__return_false', self::PAGE );
+
 		$fields = array(
-			'log_level'                => array( __( 'Minimum log level', 'smart-payment-recovery' ), 'render_log_level' ),
-			'retention_days'           => array( __( 'Log retention (days)', 'smart-payment-recovery' ), 'render_retention_days' ),
-			'logs_for_shop_manager'    => array( __( 'Logs for shop managers', 'smart-payment-recovery' ), 'render_logs_for_shop_manager' ),
-			'delete_data_on_uninstall' => array( __( 'Delete data on uninstall', 'smart-payment-recovery' ), 'render_delete_data_on_uninstall' ),
+			'log_level'                => array( __( 'Minimum log level', 'smart-payment-recovery' ), 'render_log_level', 'wcspr_general' ),
+			'retention_days'           => array( __( 'Log retention (days)', 'smart-payment-recovery' ), 'render_retention_days', 'wcspr_general' ),
+			'reminder_days'            => array( __( 'Reminder email (days after failure)', 'smart-payment-recovery' ), 'render_reminder_days', 'wcspr_schedule' ),
+			'final_notice_days'        => array( __( 'Final notice email (days after failure)', 'smart-payment-recovery' ), 'render_final_notice_days', 'wcspr_schedule' ),
+			'recovery_window_days'     => array( __( 'Recovery window (days after failure)', 'smart-payment-recovery' ), 'render_recovery_window_days', 'wcspr_schedule' ),
+			'logs_for_shop_manager'    => array( __( 'Logs for shop managers', 'smart-payment-recovery' ), 'render_logs_for_shop_manager', 'wcspr_general' ),
+			'delete_data_on_uninstall' => array( __( 'Delete data on uninstall', 'smart-payment-recovery' ), 'render_delete_data_on_uninstall', 'wcspr_general' ),
 		);
 
 		foreach ( array_keys( $this->defaults() ) as $key ) {
-			add_settings_field( $key, $fields[ $key ][0], array( $this, $fields[ $key ][1] ), self::PAGE, 'wcspr_general', array( 'label_for' => 'wcspr-' . $key ) );
+			add_settings_field( $key, $fields[ $key ][0], array( $this, $fields[ $key ][1] ), self::PAGE, $fields[ $key ][2], array( 'label_for' => 'wcspr-' . $key ) );
 		}
 	}
 
@@ -308,6 +384,43 @@ final class Settings implements Registrable {
 	 */
 	public function render_retention_days(): void {
 		echo '<input type="number" id="wcspr-retention_days" min="' . esc_attr( (string) self::MIN_RETENTION ) . '" max="' . esc_attr( (string) self::MAX_RETENTION ) . '" name="' . esc_attr( self::OPTION . '[retention_days]' ) . '" value="' . esc_attr( (string) $this->get( 'retention_days' ) ) . '" class="small-text" />';
+	}
+
+	/**
+	 * Render the reminder delay input.
+	 *
+	 * @return void
+	 */
+	public function render_reminder_days(): void {
+		$this->render_delay( 'reminder_days' );
+	}
+
+	/**
+	 * Render the final notice delay input.
+	 *
+	 * @return void
+	 */
+	public function render_final_notice_days(): void {
+		$this->render_delay( 'final_notice_days' );
+	}
+
+	/**
+	 * Render the recovery window input.
+	 *
+	 * @return void
+	 */
+	public function render_recovery_window_days(): void {
+		$this->render_delay( 'recovery_window_days' );
+	}
+
+	/**
+	 * Output one delay input.
+	 *
+	 * @param string $key Setting key.
+	 * @return void
+	 */
+	private function render_delay( string $key ): void {
+		echo '<input type="number" id="' . esc_attr( 'wcspr-' . $key ) . '" min="' . esc_attr( (string) self::MIN_DELAY_DAYS ) . '" max="' . esc_attr( (string) self::MAX_DELAY_DAYS ) . '" name="' . esc_attr( self::OPTION . '[' . $key . ']' ) . '" value="' . esc_attr( (string) $this->get( $key ) ) . '" class="small-text" />';
 	}
 
 	/**

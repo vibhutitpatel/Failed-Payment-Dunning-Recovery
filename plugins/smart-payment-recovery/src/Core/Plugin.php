@@ -23,6 +23,8 @@ use SmartPaymentRecovery\Logging\FallbackLogger;
 use SmartPaymentRecovery\Logging\Logger;
 use SmartPaymentRecovery\Logging\LoggerInterface;
 use SmartPaymentRecovery\Logging\RetentionCleanup;
+use SmartPaymentRecovery\Recovery\FollowUpScheduler;
+use SmartPaymentRecovery\Recovery\StateCheck;
 use SmartPaymentRecovery\Security\Guard;
 use SmartPaymentRecovery\Security\Redactor;
 
@@ -196,6 +198,19 @@ final class Plugin {
 				}
 
 				return new WcsListener( $events, $attempts, $audit, new EventFactory( $redactor ), self::logger_from( $container ) );
+			},
+			'followup.scheduler'  => static function ( Container $container ) {
+				$events   = $container->get( 'event.repository' );
+				$audit    = $container->get( 'audit.repository' );
+				$settings = $container->get( 'settings' );
+
+				if ( ! $events instanceof EventRepository || ! $audit instanceof AuditRepository || ! $settings instanceof Settings ) {
+					throw new \LogicException( 'The repositories and settings are required by the follow-up scheduler.' );
+				}
+
+				$logger = self::logger_from( $container );
+
+				return new FollowUpScheduler( $events, $audit, $settings, new StateCheck( $logger ), $logger );
 			},
 			'settings'            => static function () {
 				return new Settings();

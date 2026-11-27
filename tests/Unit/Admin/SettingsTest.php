@@ -107,6 +107,9 @@ class SettingsTest extends TestCase {
 			array(
 				'log_level'                => 'warning',
 				'retention_days'           => 30,
+				'reminder_days'            => 3,
+				'final_notice_days'        => 7,
+				'recovery_window_days'     => 14,
 				'delete_data_on_uninstall' => false,
 				'logs_for_shop_manager'    => false,
 			),
@@ -157,6 +160,140 @@ class SettingsTest extends TestCase {
 			'text'      => array( 'abc', 30, 1 ),
 			'array'     => array( array( '1' ), 30, 1 ),
 		);
+	}
+
+	/**
+	 * Delay defaults are 3, 7 and 14 days.
+	 */
+	public function test_delay_defaults() {
+		$this->assertSame( 3, $this->settings()->get( 'reminder_days' ) );
+		$this->assertSame( 7, $this->settings()->get( 'final_notice_days' ) );
+		$this->assertSame( 14, $this->settings()->get( 'recovery_window_days' ) );
+	}
+
+	/**
+	 * Review: reminder < final < window is enforced; a violation keeps all three previous values.
+	 */
+	public function test_settings_delays_ordering_enforced() {
+		$this->stored = array(
+			'reminder_days'        => 2,
+			'final_notice_days'    => 5,
+			'recovery_window_days' => 10,
+		);
+
+		$result = $this->settings()->sanitize(
+			array(
+				'reminder_days'        => '8',
+				'final_notice_days'    => '6',
+				'recovery_window_days' => '30',
+			)
+		);
+
+		$this->assertSame( 2, $result['reminder_days'] );
+		$this->assertSame( 5, $result['final_notice_days'] );
+		$this->assertSame( 10, $result['recovery_window_days'] );
+		$this->assertSame( array( 'wcspr_delay_order' ), $this->errors );
+	}
+
+	/**
+	 * Equal values also violate the strict ordering, and a partial submission is checked against stored values.
+	 */
+	public function test_settings_delays_equal_and_partial_violations() {
+		$result = $this->settings()->sanitize(
+			array(
+				'reminder_days'        => '7',
+				'final_notice_days'    => '7',
+				'recovery_window_days' => '14',
+			)
+		);
+		$this->assertSame( 3, $result['reminder_days'] );
+		$this->assertSame( array( 'wcspr_delay_order' ), $this->errors );
+
+		$this->errors = array();
+		$result       = $this->settings()->sanitize( array( 'recovery_window_days' => '5' ) );
+		$this->assertSame( 14, $result['recovery_window_days'] );
+		$this->assertSame( array( 'wcspr_delay_order' ), $this->errors );
+	}
+
+	/**
+	 * Out-of-range values are clamped to 1-90 with one range error, then ordering is checked.
+	 */
+	public function test_settings_delays_clamped() {
+		$result = $this->settings()->sanitize(
+			array(
+				'reminder_days'        => '0',
+				'final_notice_days'    => '7',
+				'recovery_window_days' => '500',
+			)
+		);
+
+		$this->assertSame( 1, $result['reminder_days'] );
+		$this->assertSame( 7, $result['final_notice_days'] );
+		$this->assertSame( 90, $result['recovery_window_days'] );
+		$this->assertSame( array( 'wcspr_delay_range' ), $this->errors );
+	}
+
+	/**
+	 * A non-numeric delay keeps the previous value and raises the range error.
+	 */
+	public function test_settings_delay_non_numeric_keeps_previous() {
+		$result = $this->settings()->sanitize( array( 'reminder_days' => 'abc' ) );
+
+		$this->assertSame( 3, $result['reminder_days'] );
+		$this->assertSame( array( 'wcspr_delay_range' ), $this->errors );
+	}
+
+	/**
+	 * A second sanitize pass changes nothing and raises no further errors, for clamped and rejected input.
+	 */
+	public function test_settings_delays_idempotent_across_two_passes() {
+		foreach (
+			array(
+				array(
+					'reminder_days'        => '0',
+					'final_notice_days'    => '7',
+					'recovery_window_days' => '500',
+				),
+				array(
+					'reminder_days'        => '9',
+					'final_notice_days'    => '5',
+					'recovery_window_days' => '14',
+				),
+				array(
+					'reminder_days'        => '2',
+					'final_notice_days'    => '4',
+					'recovery_window_days' => '30',
+				),
+			) as $input
+		) {
+			$this->errors = array();
+			$once         = $this->settings()->sanitize( $input );
+			$this->errors = array();
+			$twice        = $this->settings()->sanitize( $once );
+
+			$this->assertSame( $once, $twice );
+			$this->assertSame( array(), $this->errors );
+		}
+	}
+
+	/**
+	 * Delay inputs are number fields with min 1 and max 90, and escape every dynamic value.
+	 */
+	public function test_delay_fields_render_and_escape() {
+		$this->stored = array( 'reminder_days' => 4 );
+		$calls        = $this->spy_escapes();
+
+		ob_start();
+		$this->settings()->render_reminder_days();
+		$html = (string) ob_get_clean();
+
+		$this->assertStringContainsString( 'min="1"', $html );
+		$this->assertStringContainsString( 'max="90"', $html );
+		$this->assertStringContainsString( 'type="number"', $html );
+
+		foreach ( array( '1', '90', 'wcspr_settings[reminder_days]', 'wcspr-reminder_days', '4' ) as $value ) {
+			$this->assertContains( $value, $calls['esc_attr'], $value );
+		}
 	}
 
 	/**
@@ -603,7 +740,7 @@ class SettingsTest extends TestCase {
 		$settings->register_fields();
 
 		$this->assertSame(
-			array( 'log_level', 'retention_days', 'delete_data_on_uninstall', 'logs_for_shop_manager' ),
+			array( 'log_level', 'retention_days', 'reminder_days', 'final_notice_days', 'recovery_window_days', 'delete_data_on_uninstall', 'logs_for_shop_manager' ),
 			array_keys( $fields )
 		);
 		foreach ( $fields as $field ) {
@@ -766,6 +903,9 @@ class SettingsTest extends TestCase {
 		return array(
 			'log_level'      => array( 'render_log_level' ),
 			'retention_days' => array( 'render_retention_days' ),
+			'reminder_days'  => array( 'render_reminder_days' ),
+			'final_notice'   => array( 'render_final_notice_days' ),
+			'window'         => array( 'render_recovery_window_days' ),
 			'delete_data'    => array( 'render_delete_data_on_uninstall' ),
 			'logs_shop_mgr'  => array( 'render_logs_for_shop_manager' ),
 		);
