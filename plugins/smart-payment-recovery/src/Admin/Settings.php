@@ -28,6 +28,21 @@ final class Settings implements Registrable {
 	const MAX_RETENTION = 3650;
 
 	/**
+	 * Upgrade landing page. A code constant, not a stored setting, so an update can change it.
+	 */
+	const UPGRADE_URL = 'https://YOUR-DOMAIN.com/payment-recovery/';
+
+	/**
+	 * Capability required to change the admin-only flags.
+	 */
+	const ADMIN_CAP = 'manage_options';
+
+	/**
+	 * Flags only users with ADMIN_CAP may change: one widens log access, the other arms data deletion.
+	 */
+	const ADMIN_ONLY_FLAGS = array( 'delete_data_on_uninstall', 'logs_for_shop_manager' );
+
+	/**
 	 * Callback that re-applies role capabilities.
 	 *
 	 * @var callable
@@ -78,7 +93,6 @@ final class Settings implements Registrable {
 			'retention_days'           => 30,
 			'delete_data_on_uninstall' => false,
 			'logs_for_shop_manager'    => false,
-			'upgrade_url'              => 'https://YOUR-DOMAIN.com/payment-recovery/',
 		);
 	}
 
@@ -95,24 +109,29 @@ final class Settings implements Registrable {
 			return null;
 		}
 
-		if ( 'upgrade_url' === $key ) {
-			/**
-			 * Filters the upgrade base URL. The result must be https, otherwise the stored value is used.
-			 *
-			 * @since 0.1.0
-			 *
-			 * @param string $url Stored upgrade URL.
-			 */
-			$filtered = apply_filters( 'wcspr_upgrade_base_url', $all['upgrade_url'] );
-
-			return $this->is_https_url( $filtered ) ? $filtered : $all['upgrade_url'];
-		}
-
 		return $all[ $key ];
 	}
 
 	/**
-	 * Every setting, with the upgrade URL filter applied.
+	 * Upgrade base URL: the UPGRADE_URL constant, filtered. A filter result that is not https with a host is ignored.
+	 *
+	 * @return string
+	 */
+	public function upgrade_url(): string {
+		/**
+		 * Filters the upgrade base URL. The result must be https with a host, otherwise the built-in URL is used.
+		 *
+		 * @since 0.1.0
+		 *
+		 * @param string $url Built-in upgrade URL.
+		 */
+		$filtered = apply_filters( 'wcspr_upgrade_base_url', self::UPGRADE_URL );
+
+		return $this->is_https_url( $filtered ) ? $filtered : self::UPGRADE_URL;
+	}
+
+	/**
+	 * Every setting.
 	 *
 	 * @return array<string, mixed>
 	 */
@@ -127,7 +146,7 @@ final class Settings implements Registrable {
 	}
 
 	/**
-	 * Stored settings normalized over the defaults, without the upgrade URL filter.
+	 * Stored settings normalized over the defaults. Unknown stored keys are not returned.
 	 *
 	 * @return array<string, mixed>
 	 */
@@ -148,10 +167,6 @@ final class Settings implements Registrable {
 		// Same truthiness the Capabilities and Uninstaller readers apply.
 		$out['delete_data_on_uninstall'] = Flag::is_on( $raw['delete_data_on_uninstall'] ?? null );
 		$out['logs_for_shop_manager']    = Flag::is_on( $raw['logs_for_shop_manager'] ?? null );
-
-		if ( isset( $raw['upgrade_url'] ) && $this->is_https_url( $raw['upgrade_url'] ) ) {
-			$out['upgrade_url'] = $raw['upgrade_url'];
-		}
 
 		return $out;
 	}
@@ -195,18 +210,11 @@ final class Settings implements Registrable {
 			}
 		}
 
-		// A checkbox is on for the string "1" or boolean true (a second sanitize pass sees true); missing means unchecked.
-		foreach ( array( 'delete_data_on_uninstall', 'logs_for_shop_manager' ) as $flag ) {
-			$result[ $flag ] = Flag::is_on( $input[ $flag ] ?? null );
-		}
-
-		if ( array_key_exists( 'upgrade_url', $input ) ) {
-			$url = is_string( $input['upgrade_url'] ) ? esc_url_raw( trim( $input['upgrade_url'] ) ) : '';
-
-			if ( '' !== $url && $this->is_https_url( $url ) ) {
-				$result['upgrade_url'] = $url;
-			} else {
-				$this->error( 'wcspr_upgrade_url', __( 'The upgrade URL must be a valid https address, so the previous value was kept.', 'smart-payment-recovery' ) );
+		// Both flags are admin-only. Anyone else (a shop manager holds the save capability) keeps the stored values.
+		if ( $this->can_change_admin_flags() ) {
+			// A checkbox is on for the string "1" or boolean true (a second sanitize pass sees true); missing means unchecked.
+			foreach ( self::ADMIN_ONLY_FLAGS as $flag ) {
+				$result[ $flag ] = Flag::is_on( $input[ $flag ] ?? null );
 			}
 		}
 
@@ -271,7 +279,6 @@ final class Settings implements Registrable {
 			'retention_days'           => array( __( 'Log retention (days)', 'smart-payment-recovery' ), 'render_retention_days' ),
 			'logs_for_shop_manager'    => array( __( 'Logs for shop managers', 'smart-payment-recovery' ), 'render_logs_for_shop_manager' ),
 			'delete_data_on_uninstall' => array( __( 'Delete data on uninstall', 'smart-payment-recovery' ), 'render_delete_data_on_uninstall' ),
-			'upgrade_url'              => array( __( 'Upgrade URL', 'smart-payment-recovery' ), 'render_upgrade_url' ),
 		);
 
 		foreach ( array_keys( $this->defaults() ) as $key ) {
@@ -322,15 +329,6 @@ final class Settings implements Registrable {
 	}
 
 	/**
-	 * Render the upgrade URL input.
-	 *
-	 * @return void
-	 */
-	public function render_upgrade_url(): void {
-		echo '<input type="url" id="wcspr-upgrade_url" name="' . esc_attr( self::OPTION . '[upgrade_url]' ) . '" value="' . esc_url( (string) $this->get( 'upgrade_url' ) ) . '" class="regular-text" />';
-	}
-
-	/**
 	 * Output one checkbox field.
 	 *
 	 * @param string $key   Setting key.
@@ -338,7 +336,22 @@ final class Settings implements Registrable {
 	 * @return void
 	 */
 	private function render_checkbox( string $key, string $label ): void {
-		echo '<label><input type="checkbox" id="' . esc_attr( 'wcspr-' . $key ) . '" name="' . esc_attr( self::OPTION . '[' . $key . ']' ) . '" value="1"' . ( $this->get( $key ) ? ' checked' : '' ) . ' /> ' . esc_html( $label ) . '</label>';
+		$locked = in_array( $key, self::ADMIN_ONLY_FLAGS, true ) && ! $this->can_change_admin_flags();
+
+		echo '<label><input type="checkbox" id="' . esc_attr( 'wcspr-' . $key ) . '" name="' . esc_attr( self::OPTION . '[' . $key . ']' ) . '" value="1"' . ( $this->get( $key ) ? ' checked' : '' ) . ( $locked ? ' disabled' : '' ) . ' /> ' . esc_html( $label ) . '</label>';
+
+		if ( $locked ) {
+			echo '<p class="description">' . esc_html__( 'Only administrators can change this setting.', 'smart-payment-recovery' ) . '</p>';
+		}
+	}
+
+	/**
+	 * Whether the current user may change the admin-only flags. Checked server-side on save and on render.
+	 *
+	 * @return bool
+	 */
+	private function can_change_admin_flags(): bool {
+		return current_user_can( self::ADMIN_CAP );
 	}
 
 	/**

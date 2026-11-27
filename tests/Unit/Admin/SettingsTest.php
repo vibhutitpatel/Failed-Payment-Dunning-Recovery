@@ -41,14 +41,27 @@ class SettingsTest extends TestCase {
 	private $grants = 0;
 
 	/**
+	 * Whether the current user has manage_options.
+	 *
+	 * @var bool
+	 */
+	private $is_admin = true;
+
+	/**
 	 * Stub WordPress functions against in-memory state.
 	 */
 	protected function set_up() {
 		parent::set_up();
-		$this->stored = false;
-		$this->errors = array();
-		$this->grants = 0;
+		$this->stored   = false;
+		$this->errors   = array();
+		$this->grants   = 0;
+		$this->is_admin = true;
 
+		Functions\when( 'current_user_can' )->alias(
+			function ( $cap ) {
+				return 'manage_options' === $cap && $this->is_admin;
+			}
+		);
 		Functions\when( 'get_option' )->alias(
 			function ( $name, $fallback = false ) {
 				return false === $this->stored ? $fallback : $this->stored;
@@ -96,7 +109,6 @@ class SettingsTest extends TestCase {
 				'retention_days'           => 30,
 				'delete_data_on_uninstall' => false,
 				'logs_for_shop_manager'    => false,
-				'upgrade_url'              => 'https://YOUR-DOMAIN.com/payment-recovery/',
 			),
 			$this->settings()->defaults()
 		);
@@ -188,14 +200,12 @@ class SettingsTest extends TestCase {
 		$this->stored = array(
 			'log_level'      => 'info',
 			'retention_days' => 12,
-			'upgrade_url'    => 'https://example.com/up/',
 		);
 
 		$result = $this->settings()->sanitize( array() );
 
 		$this->assertSame( 'info', $result['log_level'] );
 		$this->assertSame( 12, $result['retention_days'] );
-		$this->assertSame( 'https://example.com/up/', $result['upgrade_url'] );
 		$this->assertSame( array(), $this->errors );
 	}
 
@@ -227,43 +237,19 @@ class SettingsTest extends TestCase {
 	}
 
 	/**
-	 * Data-driven case.
-	 *
-	 * @dataProvider bad_urls
-	 *
-	 * @param mixed $url Submitted URL.
+	 * A stale upgrade_url left by an older version is dropped on the next save, and input for it is ignored.
 	 */
-	public function test_non_https_upgrade_url_rejected( $url ) {
-		$this->stored = array( 'upgrade_url' => 'https://example.com/ok/' );
-
-		$result = $this->settings()->sanitize( array( 'upgrade_url' => $url ) );
-
-		$this->assertSame( 'https://example.com/ok/', $result['upgrade_url'] );
-		$this->assertSame( array( 'wcspr_upgrade_url' ), $this->errors );
-	}
-
-	/**
-	 * Rejected URLs.
-	 *
-	 * @return array<string, array<mixed>>
-	 */
-	public function bad_urls(): array {
-		return array(
-			'http'       => array( 'http://example.com/' ),
-			'javascript' => array( 'javascript:alert(1)' ),
-			'no host'    => array( 'https://' ),
-			'empty'      => array( '' ),
-			'array'      => array( array( 'https://example.com/' ) ),
+	public function test_stale_stored_upgrade_url_is_dropped_on_save() {
+		$this->stored = array(
+			'log_level'   => 'info',
+			'upgrade_url' => 'https://YOUR-DOMAIN.com/payment-recovery/',
 		);
-	}
 
-	/**
-	 * Test: https upgrade url saved.
-	 */
-	public function test_https_upgrade_url_saved() {
-		$result = $this->settings()->sanitize( array( 'upgrade_url' => ' https://example.com/pro/ ' ) );
+		$result = $this->settings()->sanitize( array( 'upgrade_url' => 'https://evil.example.com/' ) );
 
-		$this->assertSame( 'https://example.com/pro/', $result['upgrade_url'] );
+		$this->assertArrayNotHasKey( 'upgrade_url', $result );
+		$this->assertSame( 'info', $result['log_level'] );
+		$this->assertNull( $this->settings()->get( 'upgrade_url' ) );
 		$this->assertSame( array(), $this->errors );
 	}
 
@@ -372,7 +358,7 @@ class SettingsTest extends TestCase {
 				'upgrade_url'    => 'http://example.com/',
 			)
 		);
-		$this->assertSame( array( 'wcspr_log_level', 'wcspr_retention_days', 'wcspr_upgrade_url' ), $this->errors );
+		$this->assertSame( array( 'wcspr_log_level', 'wcspr_retention_days' ), $this->errors );
 
 		$this->errors = array();
 		$this->settings()->sanitize( $once );
@@ -380,45 +366,113 @@ class SettingsTest extends TestCase {
 	}
 
 	/**
-	 * Test: upgrade url filter applies on read only when https.
+	 * The upgrade URL is a code constant, never read from the stored option.
 	 */
-	public function test_upgrade_url_filter_applies_on_read_only_when_https() {
+	public function test_upgrade_url_is_the_constant_not_a_stored_value() {
 		$this->stored = array( 'upgrade_url' => 'https://stored.example.com/' );
-		Functions\when( 'apply_filters' )->alias(
-			static function ( $hook, $value ) {
-				return 'wcspr_upgrade_base_url' === $hook ? 'https://filtered.example.com/' : $value;
-			}
-		);
-		$this->assertSame( 'https://filtered.example.com/', $this->settings()->get( 'upgrade_url' ) );
 
-		Functions\when( 'apply_filters' )->alias(
-			static function ( $hook, $value ) {
-				return 'wcspr_upgrade_base_url' === $hook ? 'http://insecure.example.com/' : $value;
-			}
-		);
-		$this->assertSame( 'https://stored.example.com/', $this->settings()->get( 'upgrade_url' ) );
-
-		Functions\when( 'apply_filters' )->alias(
-			static function ( $hook, $value ) {
-				return 'wcspr_upgrade_base_url' === $hook ? array( 'x' ) : $value;
-			}
-		);
-		$this->assertSame( 'https://stored.example.com/', $this->settings()->get( 'upgrade_url' ) );
+		$this->assertSame( 'https://YOUR-DOMAIN.com/payment-recovery/', Settings::UPGRADE_URL );
+		$this->assertSame( Settings::UPGRADE_URL, $this->settings()->upgrade_url() );
+		$this->assertArrayNotHasKey( 'upgrade_url', $this->settings()->all() );
 	}
 
 	/**
-	 * Test: filter is not applied on save.
+	 * The wcspr_upgrade_base_url filter applies only when it returns an https URL with a host.
+	 *
+	 * @dataProvider upgrade_filter_results
+	 *
+	 * @param mixed  $filtered Filter result.
+	 * @param string $expected Expected URL.
 	 */
-	public function test_filter_is_not_applied_on_save() {
+	public function test_upgrade_url_filter_requires_https( $filtered, string $expected ) {
 		Functions\when( 'apply_filters' )->alias(
-			static function () {
-				return 'https://filtered.example.com/';
+			static function ( $hook, $value ) use ( $filtered ) {
+				return 'wcspr_upgrade_base_url' === $hook ? $filtered : $value;
 			}
 		);
 
-		$result = $this->settings()->sanitize( array() );
+		$this->assertSame( $expected, $this->settings()->upgrade_url() );
+	}
 
-		$this->assertSame( 'https://YOUR-DOMAIN.com/payment-recovery/', $result['upgrade_url'] );
+	/**
+	 * Filter results for test_upgrade_url_filter_requires_https.
+	 *
+	 * @return array<string, array<mixed>>
+	 */
+	public function upgrade_filter_results(): array {
+		return array(
+			'https'      => array( 'https://filtered.example.com/', 'https://filtered.example.com/' ),
+			'http'       => array( 'http://insecure.example.com/', 'https://YOUR-DOMAIN.com/payment-recovery/' ),
+			'javascript' => array( 'javascript:alert(1)', 'https://YOUR-DOMAIN.com/payment-recovery/' ),
+			'no host'    => array( 'https://', 'https://YOUR-DOMAIN.com/payment-recovery/' ),
+			'array'      => array( array( 'x' ), 'https://YOUR-DOMAIN.com/payment-recovery/' ),
+		);
+	}
+
+	/**
+	 * A user without manage_options (a shop manager) cannot change either admin-only flag.
+	 */
+	public function test_shop_manager_cannot_change_admin_only_flags() {
+		$this->is_admin = false;
+
+		$this->stored = array(
+			'delete_data_on_uninstall' => true,
+			'logs_for_shop_manager'    => true,
+		);
+		$result       = $this->settings()->sanitize( array( 'log_level' => 'info' ) );
+		$this->assertTrue( $result['delete_data_on_uninstall'] );
+		$this->assertTrue( $result['logs_for_shop_manager'] );
+		$this->assertSame( 'info', $result['log_level'] );
+
+		$this->stored = array();
+		$result       = $this->settings()->sanitize(
+			array(
+				'delete_data_on_uninstall' => '1',
+				'logs_for_shop_manager'    => '1',
+			)
+		);
+		$this->assertFalse( $result['delete_data_on_uninstall'] );
+		$this->assertFalse( $result['logs_for_shop_manager'] );
+	}
+
+	/**
+	 * An administrator can change both admin-only flags, on and off.
+	 */
+	public function test_administrator_can_change_admin_only_flags() {
+		$result = $this->settings()->sanitize(
+			array(
+				'delete_data_on_uninstall' => '1',
+				'logs_for_shop_manager'    => '1',
+			)
+		);
+		$this->assertTrue( $result['delete_data_on_uninstall'] );
+		$this->assertTrue( $result['logs_for_shop_manager'] );
+
+		$this->stored = $result;
+		$result       = $this->settings()->sanitize( array() );
+		$this->assertFalse( $result['delete_data_on_uninstall'] );
+		$this->assertFalse( $result['logs_for_shop_manager'] );
+	}
+
+	/**
+	 * For non-administrators the admin-only fields render disabled with a note; for administrators they do not.
+	 */
+	public function test_admin_only_fields_render_disabled_for_non_admins() {
+		foreach ( array( 'render_delete_data_on_uninstall', 'render_logs_for_shop_manager' ) as $method ) {
+			$this->is_admin = false;
+			ob_start();
+			$this->settings()->$method();
+			$html = (string) ob_get_clean();
+			$this->assertStringContainsString( ' disabled', $html, $method );
+			$this->assertStringContainsString( 'Only administrators can change this setting.', $html, $method );
+
+			$this->is_admin = true;
+			ob_start();
+			$this->settings()->$method();
+			$html = (string) ob_get_clean();
+			$this->assertStringNotContainsString( ' disabled', $html, $method );
+			$this->assertStringNotContainsString( 'Only administrators', $html, $method );
+		}
 	}
 
 	/**
@@ -549,7 +603,7 @@ class SettingsTest extends TestCase {
 		$settings->register_fields();
 
 		$this->assertSame(
-			array( 'log_level', 'retention_days', 'delete_data_on_uninstall', 'logs_for_shop_manager', 'upgrade_url' ),
+			array( 'log_level', 'retention_days', 'delete_data_on_uninstall', 'logs_for_shop_manager' ),
 			array_keys( $fields )
 		);
 		foreach ( $fields as $field ) {
@@ -597,12 +651,6 @@ class SettingsTest extends TestCase {
 		$html = (string) ob_get_clean();
 		$this->assertStringContainsString( 'name="wcspr_settings[logs_for_shop_manager]"', $html );
 		$this->assertStringNotContainsString( 'checked', $html );
-
-		ob_start();
-		$settings->render_upgrade_url();
-		$html = (string) ob_get_clean();
-		$this->assertStringContainsString( 'type="url"', $html );
-		$this->assertStringContainsString( 'name="wcspr_settings[upgrade_url]"', $html );
 	}
 
 	/**
@@ -686,22 +734,6 @@ class SettingsTest extends TestCase {
 	}
 
 	/**
-	 * The URL input escapes its name with esc_attr and its value with esc_url.
-	 */
-	public function test_upgrade_url_field_escapes_every_dynamic_value() {
-		$this->stored = array( 'upgrade_url' => 'https://example.com/"><script>' );
-		$calls        = $this->spy_escapes();
-
-		ob_start();
-		$this->settings()->render_upgrade_url();
-		$html = (string) ob_get_clean();
-
-		$this->assertContains( 'wcspr_settings[upgrade_url]', $calls['esc_attr'] );
-		$this->assertContains( 'https://example.com/"><script>', $calls['esc_url'] );
-		$this->assertStringNotContainsString( '<script>', $html );
-	}
-
-	/**
 	 * Data-driven case.
 	 *
 	 * @dataProvider render_methods
@@ -715,14 +747,6 @@ class SettingsTest extends TestCase {
 			'retention_days'           => $evil,
 			'delete_data_on_uninstall' => $evil,
 			'logs_for_shop_manager'    => $evil,
-			'upgrade_url'              => 'https://example.com/' . $evil,
-		);
-
-		// The Brain Monkey esc_url stub does not strip quotes or angle brackets the way WordPress does.
-		Functions\when( 'esc_url' )->alias(
-			static function ( $url ) {
-				return htmlspecialchars( $url, ENT_QUOTES );
-			}
 		);
 
 		ob_start();
@@ -744,7 +768,6 @@ class SettingsTest extends TestCase {
 			'retention_days' => array( 'render_retention_days' ),
 			'delete_data'    => array( 'render_delete_data_on_uninstall' ),
 			'logs_shop_mgr'  => array( 'render_logs_for_shop_manager' ),
-			'upgrade_url'    => array( 'render_upgrade_url' ),
 		);
 	}
 }

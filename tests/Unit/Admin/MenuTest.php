@@ -233,6 +233,7 @@ class MenuTest extends TestCase {
 		);
 
 		$_GET['tab'] = 'settings';
+		Functions\when( 'settings_errors' )->justReturn( null );
 		Functions\when( 'settings_fields' )->justReturn( null );
 		Functions\when( 'do_settings_sections' )->justReturn( null );
 		Functions\when( 'submit_button' )->justReturn( null );
@@ -298,6 +299,7 @@ class MenuTest extends TestCase {
 	 */
 	public function test_settings_tab_posts_registered_group_to_options_php() {
 		$seen = array();
+		Functions\when( 'settings_errors' )->justReturn( null );
 		Functions\when( 'settings_fields' )->alias(
 			static function ( $group ) use ( &$seen ) {
 				$seen['group'] = $group;
