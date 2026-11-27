@@ -221,4 +221,145 @@ class ActivatorTest extends TestCase {
 
 		$this->assertSame( array( 'switch:4', 'provision', 'restore' ), $this->events );
 	}
+
+	/**
+	 * Provision one site whose stored schema version is behind.
+	 *
+	 * @param array<string, mixed> $state Option and transient state, by reference: options, transients, writes, delta.
+	 * @return void
+	 */
+	private function activate_with_stale_schema( array &$state ): void {
+		$state += array(
+			'options'    => array(),
+			'transients' => array(),
+			'writes'     => array(),
+			'delta'      => 0,
+		);
+
+		$db             = \Mockery::mock( 'wpdb' );
+		$db->prefix     = 'wp_';
+		$db->last_error = '';
+		$db->shouldReceive( 'get_charset_collate' )->andReturn( '' );
+		$db->shouldReceive( 'esc_like' )->andReturnUsing(
+			static function ( $text ) {
+				return addcslashes( $text, '_%\\' );
+			}
+		);
+		$db->shouldReceive( 'prepare' )->andReturnUsing(
+			static function ( $query, $arg ) {
+				return str_replace( '%s', "'" . $arg . "'", $query );
+			}
+		);
+		$db->shouldReceive( 'get_var' )->andReturnUsing(
+			static function ( $query ) {
+				preg_match( "/'(.*)'/", $query, $m );
+				return stripslashes( $m[1] );
+			}
+		);
+		$db->shouldReceive( 'get_results' )->andReturn( array( array( 'Key_name' => 'x' ) ) );
+		$GLOBALS['wpdb'] = $db;
+
+		Functions\when( 'is_multisite' )->justReturn( false );
+		Functions\when( 'get_current_blog_id' )->justReturn( 7 );
+		Functions\when( 'wp_json_encode' )->alias( 'json_encode' );
+		Functions\when( 'get_option' )->alias(
+			static function ( $name, $fallback = false ) use ( &$state ) {
+				return array_key_exists( $name, $state['options'] ) ? $state['options'][ $name ] : $fallback;
+			}
+		);
+		Functions\when( 'add_option' )->alias(
+			static function ( $name, $value = '' ) use ( &$state ) {
+				if ( array_key_exists( $name, $state['options'] ) ) {
+					return false;
+				}
+				$state['options'][ $name ] = $value;
+				return true;
+			}
+		);
+		Functions\when( 'delete_option' )->alias(
+			static function ( $name ) use ( &$state ) {
+				unset( $state['options'][ $name ] );
+				return true;
+			}
+		);
+		Functions\when( 'update_option' )->alias(
+			static function ( $name, $value, $autoload = null ) use ( &$state ) {
+				$state['writes'][]         = array( $name, $autoload );
+				$state['options'][ $name ] = $value;
+				return true;
+			}
+		);
+		Functions\when( 'get_transient' )->alias(
+			static function ( $name ) use ( &$state ) {
+				return $state['transients'][ $name ] ?? false;
+			}
+		);
+		Functions\when( 'set_transient' )->alias(
+			static function ( $name, $value ) use ( &$state ) {
+				$state['transients'][ $name ] = $value;
+				return true;
+			}
+		);
+		Functions\when( 'delete_transient' )->alias(
+			static function ( $name ) use ( &$state ) {
+				unset( $state['transients'][ $name ] );
+				return true;
+			}
+		);
+		Functions\when( 'dbDelta' )->alias(
+			static function () use ( &$state ) {
+				++$state['delta'];
+				return array();
+			}
+		);
+
+		$old_log = ini_set( 'error_log', sys_get_temp_dir() . '/wcspr-activator-test.log' ); // phpcs:ignore WordPress.PHP.IniSet.Risky -- Keeps test output quiet.
+		try {
+			Activator::activate( false );
+		} finally {
+			ini_set( 'error_log', (string) $old_log ); // phpcs:ignore WordPress.PHP.IniSet.Risky -- Restore.
+		}
+	}
+
+	/**
+	 * An active backoff from an earlier failure does not stop activation from migrating.
+	 */
+	public function test_activation_with_active_backoff_still_migrates() {
+		$state = array( 'transients' => array( 'wcspr_migrate_backoff' => 1 ) );
+
+		$this->activate_with_stale_schema( $state );
+
+		$this->assertSame( 5, $state['delta'] );
+		$this->assertSame( Schema::VERSION, $state['options'][ Schema::OPTION ] );
+		$this->assertArrayNotHasKey( 'wcspr_migrate_backoff', $state['transients'] );
+		$this->assertArrayNotHasKey( 'wcspr_activation_migration_failed', $state['options'] );
+		$this->assertContains( 'grant', $this->events );
+	}
+
+	/**
+	 * A fresh lock held by another request: no dbDelta, the failure is recorded (autoload off), capabilities still granted.
+	 */
+	public function test_activation_with_fresh_lock_skips_dbdelta_and_records_failure() {
+		$state = array( 'options' => array( 'wcspr_migrating' => time() - 5 ) );
+
+		$this->activate_with_stale_schema( $state );
+
+		$this->assertSame( 0, $state['delta'] );
+		$this->assertArrayNotHasKey( Schema::OPTION, $state['options'] );
+		$this->assertContains( array( 'wcspr_activation_migration_failed', false ), $state['writes'] );
+		$this->assertIsInt( $state['options']['wcspr_activation_migration_failed'] );
+		$this->assertArrayHasKey( 'wcspr_migrating', $state['options'], 'The other request keeps its lock.' );
+		$this->assertContains( 'grant', $this->events );
+	}
+
+	/**
+	 * A successful activation clears an earlier failure record.
+	 */
+	public function test_successful_activation_clears_failure_option() {
+		$state = array( 'options' => array( 'wcspr_activation_migration_failed' => 1700000000 ) );
+
+		$this->activate_with_stale_schema( $state );
+
+		$this->assertArrayNotHasKey( 'wcspr_activation_migration_failed', $state['options'] );
+	}
 }

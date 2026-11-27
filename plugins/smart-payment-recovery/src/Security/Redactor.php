@@ -298,6 +298,7 @@ final class Redactor {
 		}
 		return $out;
 	}
+
 	/**
 	 * Redact a context array recursively.
 	 *

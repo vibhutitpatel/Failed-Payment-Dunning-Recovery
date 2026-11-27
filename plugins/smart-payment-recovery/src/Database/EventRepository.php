@@ -523,6 +523,7 @@ final class EventRepository extends AbstractRepository {
 
 		return $ids;
 	}
+
 	/**
 	 * SELECT list: every event column plus the attempt count from a correlated subquery.
 	 *

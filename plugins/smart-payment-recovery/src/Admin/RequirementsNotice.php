@@ -9,6 +9,7 @@ namespace SmartPaymentRecovery\Admin;
 
 use SmartPaymentRecovery\Core\Registrable;
 use SmartPaymentRecovery\Core\Requirements;
+use SmartPaymentRecovery\Database\Migrator;
 
 /**
  * Shows requirement failures to administrators.
@@ -52,6 +53,10 @@ final class RequirementsNotice implements Registrable {
 
 		foreach ( $this->requirements->hard_failures() as $message ) {
 			$this->print_notice( 'error', $message );
+		}
+
+		if ( false !== get_option( Migrator::ACTIVATION_FAILED, false ) ) {
+			$this->print_notice( 'error', __( 'Smart Payment Recovery could not finish updating its database tables. Details were written to the logs.', 'smart-payment-recovery' ) );
 		}
 
 		foreach ( $this->requirements->soft_failures() as $message ) {

@@ -19,6 +19,26 @@ use SmartPaymentRecovery\Tests\Unit\TestCase;
 class RequirementsNoticeTest extends TestCase {
 
 	/**
+	 * Stored value of the activation failure option (false when absent).
+	 *
+	 * @var mixed
+	 */
+	private $failure_option = false;
+
+	/**
+	 * Stub get_option for the activation failure flag.
+	 */
+	protected function set_up() {
+		parent::set_up();
+		$this->failure_option = false;
+		Functions\when( 'get_option' )->alias(
+			function ( $name, $fallback = false ) {
+				return 'wcspr_activation_migration_failed' === $name ? $this->failure_option : $fallback;
+			}
+		);
+	}
+
+	/**
 	 * Build a notice around a real gate with a fake environment.
 	 *
 	 * @param array $env Environment overrides.
@@ -104,5 +124,49 @@ class RequirementsNoticeTest extends TestCase {
 		$html = ob_get_clean();
 
 		$this->assertSame( '', $html );
+	}
+
+	/**
+	 * A recorded activation migration failure shows an escaped error notice to administrators.
+	 */
+	public function test_shows_database_notice_while_failure_option_exists() {
+		Functions\when( 'current_user_can' )->justReturn( true );
+		Functions\when( 'esc_html' )->alias( 'htmlspecialchars' );
+		Functions\when( 'esc_attr' )->alias( 'htmlspecialchars' );
+		$this->failure_option = 1700000000;
+
+		ob_start();
+		$this->notice( array() )->render();
+		$html = ob_get_clean();
+
+		$this->assertSame(
+			'<div class="notice notice-error"><p>Smart Payment Recovery could not finish updating its database tables. Details were written to the logs.</p></div>',
+			$html
+		);
+	}
+
+	/**
+	 * Without the option there is no database notice.
+	 */
+	public function test_no_database_notice_without_failure_option() {
+		Functions\when( 'current_user_can' )->justReturn( true );
+
+		ob_start();
+		$this->notice( array() )->render();
+
+		$this->assertSame( '', ob_get_clean() );
+	}
+
+	/**
+	 * Users without activate_plugins never see the database notice.
+	 */
+	public function test_database_notice_requires_activate_plugins() {
+		Functions\when( 'current_user_can' )->justReturn( false );
+		$this->failure_option = 1700000000;
+
+		ob_start();
+		$this->notice( array() )->render();
+
+		$this->assertSame( '', ob_get_clean() );
 	}
 }

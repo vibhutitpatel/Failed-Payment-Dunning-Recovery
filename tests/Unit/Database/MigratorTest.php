@@ -367,4 +367,55 @@ class MigratorTest extends TestCase {
 		$this->assertTrue( ( new Migrator( $this->fake_db(), $this->logger ) )->maybe_migrate() );
 		$this->assertArrayNotHasKey( 'wcspr_migrate_backoff', $this->transients );
 	}
+
+	/**
+	 * Forcing ignores and clears an active backoff.
+	 */
+	public function test_force_ignores_and_clears_backoff() {
+		$this->transients['wcspr_migrate_backoff'] = array( 1, 900 );
+
+		$this->assertTrue( ( new Migrator( $this->fake_db(), $this->logger ) )->maybe_migrate( true ) );
+		$this->assertSame( 5, $this->delta_calls );
+		$this->assertArrayNotHasKey( 'wcspr_migrate_backoff', $this->transients );
+	}
+
+	/**
+	 * Forcing never takes over a fresh lock held by another request.
+	 */
+	public function test_force_does_not_take_over_fresh_lock() {
+		$this->options['wcspr_migrating'] = time() - 5;
+
+		$this->assertFalse( ( new Migrator( $this->fake_db(), $this->logger ) )->maybe_migrate( true ) );
+		$this->assertSame( 0, $this->delta_calls );
+	}
+
+	/**
+	 * Forcing takes over a stale lock.
+	 */
+	public function test_force_takes_over_stale_lock() {
+		$this->options['wcspr_migrating'] = time() - 400;
+
+		$this->assertTrue( ( new Migrator( $this->fake_db(), $this->logger ) )->maybe_migrate( true ) );
+	}
+
+	/**
+	 * A successful migration clears the activation failure option.
+	 */
+	public function test_success_clears_activation_failure_option() {
+		$this->options['wcspr_activation_migration_failed'] = 1700000000;
+
+		$this->assertTrue( ( new Migrator( $this->fake_db(), $this->logger ) )->maybe_migrate() );
+		$this->assertArrayNotHasKey( 'wcspr_activation_migration_failed', $this->options );
+	}
+
+	/**
+	 * A failed migration leaves the activation failure option alone.
+	 */
+	public function test_failure_keeps_activation_failure_option() {
+		$this->options['wcspr_activation_migration_failed'] = 1700000000;
+
+		( new Migrator( $this->fake_db( array( 'log' ) ), $this->logger ) )->maybe_migrate();
+
+		$this->assertArrayHasKey( 'wcspr_activation_migration_failed', $this->options );
+	}
 }

@@ -143,6 +143,7 @@ final class AttemptRepository extends AbstractRepository {
 
 		return false !== stripos( $error, 'Duplicate' ) || false !== stripos( $error, 'Deadlock' ) || false !== stripos( $error, 'Lock wait timeout' );
 	}
+
 	/**
 	 * Attempts for an event, oldest first.
 	 *

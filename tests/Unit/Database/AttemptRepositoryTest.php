@@ -173,6 +173,7 @@ class AttemptRepositoryTest extends TestCase {
 		$this->assertSame( 0, $this->repo->delete_attempts_for_events( array() ) );
 		$this->assertCount( 1, $this->wpdb->sql( 'query' ) );
 	}
+
 	/**
 	 * Other errors are not retried.
 	 */

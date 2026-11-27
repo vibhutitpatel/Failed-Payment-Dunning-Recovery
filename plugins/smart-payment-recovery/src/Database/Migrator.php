@@ -26,6 +26,11 @@ final class Migrator implements Registrable {
 	const LOCK_TTL = 300;
 
 	/**
+	 * Option recording that activation could not finish the migration (value: timestamp). Cleared on success.
+	 */
+	const ACTIVATION_FAILED = 'wcspr_activation_migration_failed';
+
+	/**
 	 * Transient set after a failed migration, so requests do not retry on every load.
 	 */
 	const BACKOFF = 'wcspr_migrate_backoff';
@@ -85,14 +90,20 @@ final class Migrator implements Registrable {
 	 * Only one request migrates at a time (option lock), and after a failure further attempts wait for a backoff
 	 * transient. The version is stored only when every table and every required index exists.
 	 *
+	 * With $force (activation) a backoff is cleared and ignored, and a stale lock is taken over as usual. A fresh lock
+	 * held by another request is never taken over: two concurrent dbDelta runs are worse than a skipped one.
+	 *
+	 * @param bool $force Ignore the failure backoff.
 	 * @return bool True when the schema is current, false when migration was skipped or incomplete.
 	 */
-	public function maybe_migrate(): bool {
+	public function maybe_migrate( bool $force = false ): bool {
 		if ( (string) get_option( Schema::OPTION, '' ) === Schema::VERSION ) {
 			return true;
 		}
 
-		if ( false !== get_transient( self::BACKOFF ) ) {
+		if ( $force ) {
+			delete_transient( self::BACKOFF );
+		} elseif ( false !== get_transient( self::BACKOFF ) ) {
 			return false;
 		}
 
@@ -170,6 +181,7 @@ final class Migrator implements Registrable {
 		}
 
 		delete_transient( self::BACKOFF );
+		delete_option( self::ACTIVATION_FAILED );
 		update_option( Schema::OPTION, Schema::VERSION, true );
 
 		return true;
@@ -197,6 +209,7 @@ final class Migrator implements Registrable {
 
 		return $missing;
 	}
+
 	/**
 	 * Tables that do not exist.
 	 *

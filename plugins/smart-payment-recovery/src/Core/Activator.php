@@ -53,12 +53,21 @@ final class Activator {
 	/**
 	 * Migrate the schema and grant capabilities for the current site.
 	 *
+	 * A migration that does not finish is logged and recorded in an option, which the admin notice reads.
+	 *
 	 * @return void
 	 */
 	private static function provision_current_site(): void {
 		global $wpdb;
 
-		( new Migrator( $wpdb, new FallbackLogger( null, new Redactor() ) ) )->maybe_migrate();
+		$logger = new FallbackLogger( null, new Redactor() );
+
+		// Activation forces the run: a backoff from an earlier failure must not hide a fix.
+		if ( ! ( new Migrator( $wpdb, $logger ) )->maybe_migrate( true ) ) {
+			$logger->error( 'Database migration did not finish during activation.', array( 'blog_id' => get_current_blog_id() ) );
+			update_option( Migrator::ACTIVATION_FAILED, time(), false );
+		}
+
 		Capabilities::grant();
 	}
 }
