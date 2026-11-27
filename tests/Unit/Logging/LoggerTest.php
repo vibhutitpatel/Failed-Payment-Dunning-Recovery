@@ -139,6 +139,43 @@ class LoggerTest extends TestCase {
 	}
 
 	/**
+	 * A secret-shaped or card-shaped channel is replaced by the default, in the column and the fallback.
+	 *
+	 * @dataProvider secret_channel_provider
+	 *
+	 * @param string $channel Channel value.
+	 */
+	public function test_secret_shaped_channel_is_not_stored( $channel ) {
+		$stored = array();
+		$this->repo->shouldReceive( 'insert' )->once()->andReturnUsing(
+			static function ( ...$args ) use ( &$stored ) {
+				$stored = $args;
+				return false;
+			}
+		);
+		$this->repo->shouldReceive( 'last_error' )->andReturn( '' );
+		$this->logger()->error( 'm', array( 'channel' => $channel ) );
+
+		$this->assertSame( 'general', $stored[1] );
+		$this->assertStringNotContainsString( $channel, $stored[3] );
+		$entry = $this->fallback->entries[0];
+		$this->assertSame( 'general', $entry['context']['channel'] );
+		$this->assertStringNotContainsString( $channel, wp_json_encode( $entry ) );
+	}
+
+	/**
+	 * Secret-shaped channel values.
+	 *
+	 * @return array<string, array<int, string>>
+	 */
+	public function secret_channel_provider() {
+		return array(
+			'stripe key'  => array( 'sk_live_abc123' ),
+			'card number' => array( '4242424242424242' ),
+		);
+	}
+
+	/**
 	 * Unknown levels are stored as error.
 	 */
 	public function test_unknown_level_becomes_error() {

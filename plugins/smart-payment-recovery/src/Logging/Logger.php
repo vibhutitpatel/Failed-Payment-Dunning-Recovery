@@ -230,7 +230,7 @@ final class Logger implements LoggerInterface {
 	private function take_channel( array &$context ): string {
 		$value = $context['channel'] ?? null;
 
-		if ( is_string( $value ) && '' !== $value && strlen( $value ) <= 50 && sanitize_key( $value ) === $value ) {
+		if ( is_string( $value ) && '' !== $value && strlen( $value ) <= 50 && sanitize_key( $value ) === $value && $this->redactor->redact_text( $value ) === $value ) {
 			unset( $context['channel'] );
 			return $value;
 		}
