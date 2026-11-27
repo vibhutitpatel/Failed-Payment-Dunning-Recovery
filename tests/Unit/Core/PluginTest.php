@@ -76,7 +76,7 @@ class PluginTest extends TestCase {
 		$plugin       = new Plugin();
 
 		Actions\expectAdded( 'admin_notices' )->once();
-		Actions\expectAdded( 'admin_init' )->twice();
+		Actions\expectAdded( 'admin_init' )->once();
 		Actions\expectAdded( 'wp_initialize_site' )->once();
 		Actions\expectDone( 'wcspr_booted' )->once()->with( $plugin->container() );
 
@@ -146,7 +146,7 @@ class PluginTest extends TestCase {
 				$checked = true;
 				$seen    = array(
 					'notice'   => has_action( 'admin_notices', array( $plugin->container()->get( 'requirements.notice' ), 'render' ) ),
-					'migrate'  => has_action( 'admin_init', array( $plugin->container()->get( 'migrator' ), 'handle_admin_init' ) ),
+					'migrate'  => has_action( 'init', array( $plugin->container()->get( 'migrator' ), 'handle_init' ) ),
 					'new_site' => has_action( 'wp_initialize_site', array( $plugin->container()->get( 'site.initializer' ), 'on_new_site' ) ),
 					'wc_roles' => has_action( 'woocommerce_installed', array( $plugin->container()->get( 'role.sync' ), 'on_woocommerce_installed' ) ),
 				);
@@ -172,7 +172,7 @@ class PluginTest extends TestCase {
 
 		Actions\expectDone( 'wcspr_booted' )->once();
 		Actions\expectAdded( 'admin_notices' )->once();
-		Actions\expectAdded( 'admin_init' )->twice();
+		Actions\expectAdded( 'admin_init' )->once();
 		Actions\expectAdded( 'wp_initialize_site' )->once();
 
 		try {
@@ -202,7 +202,7 @@ class PluginTest extends TestCase {
 		// Registration order: requirements.notice, migrator (throws first time), site.initializer.
 		Actions\expectAdded( 'admin_notices' )->once();
 		Actions\expectAdded( 'wp_initialize_site' )->once();
-		Actions\expectAdded( 'admin_init' )->times( 3 )->whenHappen(
+		Actions\expectAdded( 'admin_init' )->times( 2 )->whenHappen(
 			static function () use ( &$fail ) {
 				if ( $fail ) {
 					throw new \RuntimeException( 'register failed' );

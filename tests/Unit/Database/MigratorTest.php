@@ -85,8 +85,9 @@ class MigratorTest extends TestCase {
 	 * @return \Mockery\MockInterface
 	 */
 	private function fake_db( array $missing = array() ) {
-		$db         = \Mockery::mock( 'wpdb' );
-		$db->prefix = 'wp_';
+		$db             = \Mockery::mock( 'wpdb' );
+		$db->prefix     = 'wp_';
+		$db->last_error = '';
 		$db->shouldReceive( 'get_charset_collate' )->andReturn( 'DEFAULT CHARACTER SET utf8mb4' );
 		$db->shouldReceive( 'esc_like' )->andReturnUsing(
 			static function ( $text ) {
@@ -113,14 +114,61 @@ class MigratorTest extends TestCase {
 	}
 
 	/**
-	 * Migrator is Registrable and hooks admin_init.
+	 * Migrator is Registrable and hooks init at priority 5, not admin_init.
 	 */
-	public function test_registers_on_admin_init() {
+	public function test_registers_on_init_priority_5() {
 		$migrator = new Migrator( $this->fake_db(), $this->logger );
 
 		$this->assertInstanceOf( Registrable::class, $migrator );
-		Actions\expectAdded( 'admin_init' )->once()->with( array( $migrator, 'handle_admin_init' ) );
+		Actions\expectAdded( 'init' )->once()->with( array( $migrator, 'handle_init' ), 5 );
+		Actions\expectAdded( 'admin_init' )->never();
 		$migrator->register();
+	}
+
+	/**
+	 * A front-end request (is_admin false) still migrates when the version is behind.
+	 */
+	public function test_migrator_runs_on_init_for_non_admin_requests() {
+		Functions\when( 'is_admin' )->justReturn( false );
+		$migrator = new Migrator( $this->fake_db(), $this->logger );
+
+		$migrator->handle_init();
+
+		$this->assertSame( 5, $this->delta_calls );
+		$this->assertSame( Schema::VERSION, $this->options['wcspr_db_version'] );
+	}
+
+	/**
+	 * The init callback does nothing but one option compare when the schema is current.
+	 */
+	public function test_init_is_a_noop_when_current() {
+		$this->options['wcspr_db_version'] = Schema::VERSION;
+
+		( new Migrator( $this->fake_db(), $this->logger ) )->handle_init();
+
+		$this->assertSame( 0, $this->delta_calls );
+		$this->assertSame( array(), $this->updates );
+	}
+
+	/**
+	 * A dbDelta error is logged with the table name.
+	 */
+	public function test_dbdelta_error_is_logged() {
+		$db = $this->fake_db();
+		Functions\when( 'dbDelta' )->alias(
+			function ( $statement ) use ( $db ) {
+				++$this->delta_calls;
+				$db->last_error = 0 === strpos( $statement, 'CREATE TABLE wp_wcspr_log ' ) ? 'Specified key was too long' : '';
+				return array();
+			}
+		);
+
+		( new Migrator( $db, $this->logger ) )->maybe_migrate();
+
+		$errors = $this->logger->at( 'error' );
+		$this->assertCount( 1, $errors );
+		$this->assertSame( 'wp_wcspr_log', $errors[0]['context']['table'] );
+		$this->assertStringContainsString( 'Specified key was too long', $errors[0]['context']['error'] );
 	}
 
 	/**
@@ -136,14 +184,14 @@ class MigratorTest extends TestCase {
 	}
 
 	/**
-	 * Outdated version runs dbDelta and bumps the option without autoload.
+	 * Outdated version runs dbDelta and bumps the option with autoload on.
 	 */
-	public function test_runs_and_bumps_version_when_outdated() {
+	public function test_db_version_autoloaded() {
 		$migrator = new Migrator( $this->fake_db(), $this->logger );
 
 		$this->assertTrue( $migrator->maybe_migrate() );
 		$this->assertSame( 5, $this->delta_calls );
-		$this->assertSame( array( array( 'wcspr_db_version', Schema::VERSION, false ) ), $this->updates );
+		$this->assertSame( array( array( 'wcspr_db_version', Schema::VERSION, true ) ), $this->updates );
 		$this->assertSame( array(), $this->logger->entries );
 	}
 

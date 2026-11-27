@@ -15,7 +15,7 @@ final class Schema {
 	/**
 	 * Schema version. Bump when any statement changes.
 	 */
-	const VERSION = '1';
+	const VERSION = '2';
 
 	/**
 	 * Option holding the installed schema version.
@@ -97,7 +97,8 @@ final class Schema {
   UNIQUE KEY renewal_order (renewal_order_id),
   KEY status_detected (status,detected_at),
   KEY customer_id (customer_id),
-  KEY subscription_id (subscription_id)
+  KEY subscription_id (subscription_id),
+  KEY recovered_at (recovered_at)
 ) {$charset_collate};",
 			"CREATE TABLE {$attempts} (
   id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -143,7 +144,8 @@ final class Schema {
   created_at datetime NOT NULL,
   PRIMARY KEY  (id),
   KEY level_created (level,created_at),
-  KEY event_id (event_id)
+  KEY event_id (event_id),
+  KEY created_at (created_at)
 ) {$charset_collate};",
 		);
 	}

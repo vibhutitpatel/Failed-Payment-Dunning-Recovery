@@ -11,6 +11,9 @@ use SmartPaymentRecovery\Admin\LogsListTable;
 use SmartPaymentRecovery\Admin\Menu;
 use SmartPaymentRecovery\Admin\RequirementsNotice;
 use SmartPaymentRecovery\Admin\Settings;
+use SmartPaymentRecovery\Database\AttemptRepository;
+use SmartPaymentRecovery\Database\AuditRepository;
+use SmartPaymentRecovery\Database\EventRepository;
 use SmartPaymentRecovery\Database\LogRepository;
 use SmartPaymentRecovery\Database\Migrator;
 use SmartPaymentRecovery\Database\SiteInitializer;
@@ -165,6 +168,21 @@ final class Plugin {
 
 				return new LogRepository( $wpdb );
 			},
+			'event.repository'    => static function ( Container $container ) {
+				return new EventRepository( self::database(), self::logger_from( $container ) );
+			},
+			'attempt.repository'  => static function ( Container $container ) {
+				return new AttemptRepository( self::database(), self::logger_from( $container ) );
+			},
+			'audit.repository'    => static function ( Container $container ) {
+				$redactor = $container->get( 'redactor' );
+
+				if ( ! $redactor instanceof Redactor ) {
+					throw new \LogicException( 'The redactor service must be a Redactor.' );
+				}
+
+				return new AuditRepository( self::database(), self::logger_from( $container ), $redactor );
+			},
 			'settings'            => static function () {
 				return new Settings();
 			},
@@ -224,5 +242,40 @@ final class Plugin {
 				return new RoleSync();
 			},
 		);
+	}
+
+	/**
+	 * The wpdb global.
+	 *
+	 * @return \wpdb
+	 *
+	 * @throws \RuntimeException When wpdb is not available.
+	 */
+	private static function database(): \wpdb {
+		global $wpdb;
+
+		if ( ! $wpdb instanceof \wpdb ) {
+			throw new \RuntimeException( 'The wpdb database handle is not available.' );
+		}
+
+		return $wpdb;
+	}
+
+	/**
+	 * The logger service, checked for its type.
+	 *
+	 * @param Container $container Service container.
+	 * @return LoggerInterface
+	 *
+	 * @throws \LogicException When the service is not a logger.
+	 */
+	private static function logger_from( Container $container ): LoggerInterface {
+		$logger = $container->get( 'logger' );
+
+		if ( ! $logger instanceof LoggerInterface ) {
+			throw new \LogicException( 'The logger service must implement LoggerInterface.' );
+		}
+
+		return $logger;
 	}
 }

@@ -91,6 +91,15 @@ class SchemaTest extends TestCase {
 	}
 
 	/**
+	 * Version 2 adds the retention and revenue indexes.
+	 */
+	public function test_schema_v2_has_new_indexes() {
+		$this->assertSame( '2', Schema::VERSION );
+		$this->assertStringContainsString( 'KEY created_at (created_at)', $this->statement( 'log' ) );
+		$this->assertStringContainsString( 'KEY recovered_at (recovered_at)', $this->statement( 'events' ) );
+	}
+
+	/**
 	 * Every ID column is an unsigned bigint and datetimes are NOT NULL (except recovered_at).
 	 */
 	public function test_id_and_datetime_conventions() {

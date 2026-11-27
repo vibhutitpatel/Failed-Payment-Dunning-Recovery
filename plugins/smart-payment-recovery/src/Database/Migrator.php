@@ -46,15 +46,16 @@ final class Migrator implements Registrable {
 	 * @return void
 	 */
 	public function register(): void {
-		add_action( 'admin_init', array( $this, 'handle_admin_init' ) );
+		add_action( 'init', array( $this, 'handle_init' ), 5 );
 	}
 
 	/**
-	 * Handle admin_init. Actions return nothing, so this wraps maybe_migrate().
+	 * Handle init for every request type. Actions return nothing, so this wraps maybe_migrate(), which
+	 * costs one option read when the schema is current.
 	 *
 	 * @return void
 	 */
-	public function handle_admin_init(): void {
+	public function handle_init(): void {
 		$this->maybe_migrate();
 	}
 
@@ -76,6 +77,17 @@ final class Migrator implements Registrable {
 
 		foreach ( Schema::statements( $this->db->get_charset_collate(), $this->db->prefix ) as $statement ) {
 			dbDelta( $statement );
+
+			if ( '' !== (string) $this->db->last_error ) {
+				$this->logger->error(
+					'Database migration reported an error.',
+					array(
+						'table'   => 1 === preg_match( '/^CREATE TABLE (\S+)/', $statement, $m ) ? $m[1] : '',
+						'error'   => (string) $this->db->last_error,
+						'version' => Schema::VERSION,
+					)
+				);
+			}
 		}
 
 		$missing = $this->missing_tables();
@@ -92,7 +104,7 @@ final class Migrator implements Registrable {
 			return false;
 		}
 
-		update_option( Schema::OPTION, Schema::VERSION, false );
+		update_option( Schema::OPTION, Schema::VERSION, true );
 
 		return true;
 	}
