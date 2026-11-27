@@ -143,7 +143,7 @@ final class Capabilities {
 	}
 
 	/**
-	 * Remove every wcspr_* capability from every role and delete the support role.
+	 * Remove every wcspr_* capability except the wcspr_pro_* ones (owned by Pro) from every role and delete the support role.
 	 *
 	 * @return void
 	 */
@@ -158,7 +158,8 @@ final class Capabilities {
 			}
 
 			foreach ( array_keys( $role->capabilities ) as $cap ) {
-				if ( 0 === strpos( (string) $cap, 'wcspr_' ) ) {
+				// Pro owns wcspr_pro_* capabilities; Free never strips them.
+				if ( 0 === strpos( (string) $cap, 'wcspr_' ) && 0 !== strpos( (string) $cap, 'wcspr_pro_' ) ) {
 					$role->remove_cap( (string) $cap );
 				}
 			}

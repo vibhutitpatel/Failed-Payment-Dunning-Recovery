@@ -27,6 +27,20 @@ class FakeWpdb {
 	public $options = 'wp_options';
 
 	/**
+	 * Last error text.
+	 *
+	 * @var string
+	 */
+	public $last_error = '';
+
+	/**
+	 * Return false for queries starting with this string.
+	 *
+	 * @var string|null
+	 */
+	public $fail_prefix = null;
+
+	/**
 	 * Called with each query.
 	 *
 	 * @var callable
@@ -53,14 +67,18 @@ class FakeWpdb {
 	}
 
 	/**
-	 * Naive prepare for a single %s.
+	 * Naive prepare that fills each %s in order.
 	 *
 	 * @param string $query Query.
 	 * @param mixed  ...$args Args.
 	 * @return string
 	 */
 	public function prepare( $query, ...$args ) {
-		return str_replace( '%s', "'" . $args[0] . "'", $query );
+		foreach ( $args as $arg ) {
+			$query = preg_replace( '/%s/', "'" . addcslashes( $arg, '\\\\$' ) . "'", $query, 1 );
+		}
+
+		return $query;
 	}
 
 	/**
@@ -71,6 +89,12 @@ class FakeWpdb {
 	 */
 	public function query( $query ) {
 		( $this->on_query )( $query );
+
+		if ( null !== $this->fail_prefix && 0 === strpos( $query, $this->fail_prefix ) ) {
+			$this->last_error = 'simulated failure';
+			return false;
+		}
+
 		return 1;
 	}
 }

@@ -14,6 +14,7 @@ use SmartPaymentRecovery\Core\Uninstaller;
 use SmartPaymentRecovery\Database\Schema;
 use SmartPaymentRecovery\Tests\Unit\Support\FakeRoleNames;
 use SmartPaymentRecovery\Tests\Unit\Support\FakeWpdb;
+use SmartPaymentRecovery\Tests\Unit\Support\RecordingLogger;
 
 /**
  * Data is kept unless the site opted in.
@@ -157,7 +158,7 @@ class UninstallTest extends TestCase {
 		$this->assertContains( 'delete_option:wcspr_db_version', $this->events );
 		$this->assertContains( 'DROP TABLE IF EXISTS `wp_wcspr_events`', $this->queries );
 		$this->assertCount( 5 + 3, $this->queries );
-		$this->assertStringContainsString( "LIKE 'wcspr\\_%'", $this->queries[5] );
+		$this->assertStringContainsString( "LIKE 'wcspr\\_%' AND", $this->queries[5] );
 		$this->assertStringContainsString( "LIKE '\\_transient\\_wcspr\\_%'", $this->queries[6] );
 		$this->assertStringContainsString( "LIKE '\\_transient\\_timeout\\_wcspr\\_%'", $this->queries[7] );
 	}
@@ -226,5 +227,45 @@ class UninstallTest extends TestCase {
 		$tail = array_slice( $this->events, -4 );
 		$this->assertSame( array( 'restore', 'switch:2', 'remove_role:wcspr_support', 'restore' ), $tail );
 		$this->assertCount( 8, $this->queries );
+	}
+
+	/**
+	 * Every option and transient delete excludes the wcspr_pro_ prefix.
+	 */
+	public function test_uninstall_keeps_pro_options() {
+		$this->settings[1] = array( 'delete_data_on_uninstall' => true );
+
+		Uninstaller::run();
+
+		$deletes = array_values(
+			array_filter(
+				$this->queries,
+				static function ( $q ) {
+					return 0 === strpos( $q, 'DELETE' );
+				}
+			)
+		);
+		$this->assertCount( 3, $deletes );
+		$this->assertStringContainsString( "NOT LIKE 'wcspr\\_pro\\_%'", $deletes[0] );
+		$this->assertStringContainsString( "NOT LIKE '\\_transient\\_wcspr\\_pro\\_%'", $deletes[1] );
+		$this->assertStringContainsString( "NOT LIKE '\\_transient\\_timeout\\_wcspr\\_pro\\_%'", $deletes[2] );
+	}
+
+	/**
+	 * A failed DROP is logged with table and error, and the remaining work continues.
+	 */
+	public function test_failed_drop_is_logged_and_continues() {
+		$this->settings[1]            = array( 'delete_data_on_uninstall' => true );
+		$GLOBALS['wpdb']->fail_prefix = 'DROP TABLE IF EXISTS `wp_wcspr_events`';
+		$logger                       = new RecordingLogger();
+
+		Uninstaller::run( $logger );
+
+		$this->assertCount( 1, $logger->entries );
+		$this->assertSame( 'error', $logger->entries[0]['level'] );
+		$this->assertSame( 'wp_wcspr_events', $logger->entries[0]['context']['table'] );
+		$this->assertSame( 'simulated failure', $logger->entries[0]['context']['error'] );
+		$this->assertCount( 5 + 3, $this->queries );
+		$this->assertContains( 'delete_option:wcspr_db_version', $this->events );
 	}
 }

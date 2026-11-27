@@ -232,4 +232,22 @@ class CapabilitiesTest extends TestCase {
 		$this->assertSame( array( 'edit_posts' => true ), $this->roles['shop_manager']->capabilities );
 		$this->assertSame( array( 'wcspr_support' ), $this->removed );
 	}
+
+	/**
+	 * Pro-owned capabilities survive a Free revoke.
+	 */
+	public function test_revoke_keeps_pro_caps() {
+		$this->roles['administrator']->add_cap( 'wcspr_pro_manage_license' );
+		Capabilities::grant();
+
+		Capabilities::revoke();
+
+		$this->assertSame(
+			array(
+				'manage_options'           => true,
+				'wcspr_pro_manage_license' => true,
+			),
+			$this->roles['administrator']->capabilities
+		);
+	}
 }
