@@ -7,8 +7,13 @@
 
 namespace SmartPaymentRecovery\Logging;
 
+use SmartPaymentRecovery\Security\Redactor;
+
 /**
  * Writes to the WooCommerce logger when present, otherwise to the PHP error log.
+ *
+ * Callers pass raw text (exception messages, $wpdb->last_error), so every assembled line is redacted
+ * here before it reaches either sink. Text the central Logger already redacted passes through unchanged.
  */
 final class FallbackLogger implements LoggerInterface {
 
@@ -23,6 +28,11 @@ final class FallbackLogger implements LoggerInterface {
 	private const LEVELS = array( 'emergency', 'alert', 'critical', 'error', 'warning', 'notice', 'info', 'debug' );
 
 	/**
+	 * Written instead of a line whose redaction failed, so raw text never reaches a sink and the entry is not lost silently.
+	 */
+	private const REDACTION_FAILED = '[log line withheld: redaction failed]';
+
+	/**
 	 * Returns the WooCommerce logger or null.
 	 *
 	 * @var callable
@@ -30,14 +40,23 @@ final class FallbackLogger implements LoggerInterface {
 	private $wc_logger;
 
 	/**
+	 * Redactor applied to every assembled line.
+	 *
+	 * @var Redactor
+	 */
+	private $redactor;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param callable|null $wc_logger Optional resolver returning a WC logger object or null. Defaults to wc_get_logger().
+	 * @param Redactor|null $redactor  Redactor. Defaults to a new Redactor.
 	 */
-	public function __construct( ?callable $wc_logger = null ) {
+	public function __construct( ?callable $wc_logger = null, ?Redactor $redactor = null ) {
 		$this->wc_logger = $wc_logger ?? static function () {
 			return function_exists( 'wc_get_logger' ) ? wc_get_logger() : null;
 		};
+		$this->redactor  = $redactor ?? new Redactor();
 	}
 
 	/**
@@ -58,6 +77,11 @@ final class FallbackLogger implements LoggerInterface {
 				$line .= ' ' . $this->clean( $json );
 			}
 		}
+
+		// redact_text() calls no WordPress function, so this works before WordPress has loaded.
+		$redacted = $this->redactor->redact_text( $line );
+		// The Redactor returns an empty string when a regex fails; withhold the line rather than write raw text.
+		$line = ( '' === $redacted && '' !== trim( $line ) ) ? self::REDACTION_FAILED : $redacted;
 
 		$wc = ( $this->wc_logger )();
 
@@ -127,12 +151,21 @@ final class FallbackLogger implements LoggerInterface {
 	/**
 	 * Replace CR, LF and other control characters with a space, preventing log-line injection.
 	 *
+	 * Byte-level strtr, as in the Redactor: it cannot fail, so the line is never dropped.
+	 *
 	 * @param string $text Raw text.
 	 * @return string
 	 */
 	private function clean( string $text ): string {
-		$clean = preg_replace( '/[\x00-\x1F\x7F]/', ' ', $text );
+		static $map = null;
 
-		return is_string( $clean ) ? $clean : '';
+		if ( null === $map ) {
+			$map = array( chr( 127 ) => ' ' );
+			for ( $byte = 0; $byte < 32; $byte++ ) {
+				$map[ chr( $byte ) ] = ' ';
+			}
+		}
+
+		return strtr( $text, $map );
 	}
 }

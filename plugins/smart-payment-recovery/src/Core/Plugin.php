@@ -144,8 +144,14 @@ final class Plugin {
 			'requirements.notice' => static function () use ( $requirements ) {
 				return new RequirementsNotice( $requirements );
 			},
-			'logger.fallback'     => static function () {
-				return new FallbackLogger();
+			'logger.fallback'     => static function ( Container $container ) {
+				$redactor = $container->get( 'redactor' );
+
+				if ( ! $redactor instanceof Redactor ) {
+					throw new \LogicException( 'The redactor service must be a Redactor.' );
+				}
+
+				return new FallbackLogger( null, $redactor );
 			},
 			'redactor'            => static function () {
 				return new Redactor();

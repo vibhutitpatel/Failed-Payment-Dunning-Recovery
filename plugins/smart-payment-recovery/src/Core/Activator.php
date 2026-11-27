@@ -9,6 +9,7 @@ namespace SmartPaymentRecovery\Core;
 
 use SmartPaymentRecovery\Database\Migrator;
 use SmartPaymentRecovery\Logging\FallbackLogger;
+use SmartPaymentRecovery\Security\Redactor;
 
 /**
  * Static entry points for register_activation_hook and new-site provisioning.
@@ -57,7 +58,7 @@ final class Activator {
 	private static function provision_current_site(): void {
 		global $wpdb;
 
-		( new Migrator( $wpdb, new FallbackLogger() ) )->maybe_migrate();
+		( new Migrator( $wpdb, new FallbackLogger( null, new Redactor() ) ) )->maybe_migrate();
 		Capabilities::grant();
 	}
 }

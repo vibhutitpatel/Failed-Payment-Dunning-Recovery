@@ -10,6 +10,7 @@ namespace SmartPaymentRecovery\Core;
 use SmartPaymentRecovery\Database\Schema;
 use SmartPaymentRecovery\Logging\FallbackLogger;
 use SmartPaymentRecovery\Logging\LoggerInterface;
+use SmartPaymentRecovery\Security\Redactor;
 
 /**
  * Runs from uninstall.php. Always revokes capabilities; removes data only when the site opted in.
@@ -26,7 +27,7 @@ final class Uninstaller {
 	 * @return void
 	 */
 	public static function run( ?LoggerInterface $logger = null ): void {
-		$logger = $logger ?? new FallbackLogger();
+		$logger = $logger ?? new FallbackLogger( null, new Redactor() );
 
 		if ( is_multisite() ) {
 			SiteIterator::each_site(
