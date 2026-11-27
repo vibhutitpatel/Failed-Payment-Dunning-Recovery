@@ -172,7 +172,8 @@ handled by the gateway plugin; we only react to resulting order status changes.
 | Phase | Output | Done when |
 |---|---|---|
 | 2 Free foundation | composer + PHPCS/PHPStan/PHPUnit setup, bootstrap, Requirements, Container, activation (tables, caps), Logger, Security utils, admin menu + empty-state dashboard, Settings API skeleton | lint/analyze/unit tests green; activates on a WP+WC site without WCS showing a clear notice |
-| 3 Free recovery | detection, retry rules, emails, grace, reports, CSV, privacy, Upsell tab | integration tests on WP+WC+WCS sandbox; HPOS compat declared only after tested |
+| 3a Free recovery (verified APIs) | detection, recovery history, manual status, recovery emails, dashboard metrics, reports, CSV, privacy, Upsell tab | unit tests green; integration on WP+WC+WCS sandbox when available; HPOS declared only after tested |
+| 3b Retry config + grace | WCS retry-rule settings, grace period | blocked until licensed WCS plugin source is available to verify its retry APIs (decided 2026-11-27) |
 | 4 Pro core | bootstrap, licensing, updater, Pro tabs, smart retry, manual retry, card expiry | licence + update tests against a mock server |
 | 5 Integrations/AI | AI, Twilio/WhatsApp, Mailchimp/Klaviyo, churn, send-time, win-back, save offers, alerts, A/B | HTTP mocked tests + sandbox runs |
 | 6 Security/QA | audit, static analysis, security tests, WP.org Plugin Check | no critical/high open |
